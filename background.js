@@ -25,14 +25,14 @@ const DEFAULT_SETTINGS = {
 };
 
 const CONTINUE_TERMINAL_NOTE =
-  "If the original task is complete and verified, end with TASK_FINISHED on its own final line. If no authorized progress is possible without user action, end with TASK_BLOCKED on its own final line.";
+  "End with TASK_FINISHED on its own final line when the original goal is complete and verified. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
 
 const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use neither marker and keep working toward the original goal.`;
 
 const AUTOMATION_NOTE =
   "This is an automated continuation. Use your judgment. Pick up the original goal from its current state and apply the guidance below where it helps.";
 
-const GEMINI_GUIDANCE = "The user's Gemini quota is counted per turn, with an observed limit of 120 model calls (about 119 tool steps). For this long-horizon task, maximize meaningful progress per turn: aim to use the full available budget toward the goal. While one step waits, advance other relevant, authorized work and follow through on results. Avoid repeated polling and filler. Finish early if the goal is verified or user action is required.\n\nMonitor sleep is a fallback when nearing the call limit with work pending, or when no useful work can proceed until later. To request a wait, end your reply with MONITOR_SLEEP_MINUTES=N on its own final line. Replace N with a whole number from 5 to 1440. The monitor waits that many minutes after your reply ends, then sends the next prompt.";
+const GEMINI_GUIDANCE = "My Gemini usage is charged per turn: 5 or 10 tool calls cost the same as using the full turn. The observed limit is 120 model calls (about 119 tool steps). For this long-horizon task, I want you to use the full available budget efficiently for meaningful progress toward my goal. While one step waits, use your judgment to advance other relevant, authorized work, then follow through on results in the same turn. Keep short waits within the turn; if nothing else is useful, wait and check at sensible intervals. Avoid unnecessary polling and filler, but do not end early just to avoid waiting. Finish when the goal is verified or progress requires user action.\n\nMonitor sleep is a fallback near the call limit with work pending, or for a longer wait when no other useful work remains. To request a wait, end your reply with MONITOR_SLEEP_MINUTES=N on its own final line. Replace N with a whole number from 10 to 1440. The monitor waits that many minutes after your reply ends, then sends the next prompt.";
 
 const HOUSEKEEPING_GUIDANCE =
   "Make the active work easy to find, understand, and maintain. Use your judgment to consolidate scattered work and remove redundant code, tests, docs, or artifacts where it helps. Preserve useful checks, unique evidence, and unrelated work. Finish when the next person or agent can pick up the work easily and further cleanup would add little value.";
@@ -549,7 +549,7 @@ function requestedSleepMinutes(text) {
   const lastLine = String(text || "").trim().split(/\r?\n/).at(-1)?.trim();
   const match = lastLine?.match(/^MONITOR_SLEEP_MINUTES=([1-9]\d{0,3})$/);
   const minutes = match ? Number(match[1]) : 0;
-  return minutes >= 5 && minutes <= 1440 ? minutes : null;
+  return minutes >= 10 && minutes <= 1440 ? minutes : null;
 }
 
 function relayPrompt(handoff, state, instructions) {

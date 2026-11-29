@@ -72,7 +72,7 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
   assert.match(action.prompt, /Goal contract/);
   const gptAction = await h.status('gpt-first', 'More work remains.', {}, 2);
   assert.match(gptAction.prompt, /Finish the agreed experiment/);
-  assert.doesNotMatch(gptAction.prompt, /Gemini quota is counted per turn|MONITOR_SLEEP_MINUTES/);
+  assert.doesNotMatch(gptAction.prompt, /My Gemini usage is charged per turn|MONITOR_SLEEP_MINUTES/);
   assert.equal((await h.send({ type: 'manualSwap', tabId: 1 })).ok, false);
   assert.deepEqual(Array.from(h.injections[0].files), ['gemini.js', 'content.js']);
   h.boot();
@@ -122,9 +122,9 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
     await h.ack();
   }
   assert.match(action.prompt, /Housekeeping contract/);
-  const sleep = 'Wait for the file operation.\nMONITOR_SLEEP_MINUTES=5';
+  const sleep = 'Wait for the file operation.\nMONITOR_SLEEP_MINUTES=10';
   await h.status('cleanup-sleep', sleep, { latestUserText: action.prompt });
-  h.advance(300000);
+  h.advance(600000);
   action = await h.status('cleanup-sleep', sleep, { latestUserText: action.prompt });
   assert.match(action.prompt, /Housekeeping contract/);
   await h.ack();
@@ -136,7 +136,7 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
   await h.ack('sendTerminalReview');
   const reviewPrompt = action.prompt;
   await h.status('review-sleep', sleep, { latestUserText: reviewPrompt });
-  h.advance(300000);
+  h.advance(600000);
   action = await h.status('review-sleep', sleep, { latestUserText: reviewPrompt });
   assert.equal(action.action, 'sendTerminalReview');
   assert.match(action.prompt, /Reconsider contract/);
@@ -148,29 +148,37 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
 
 test('only a final valid sleep marker from a completed Gemini reply can delay work', async () => {
   for (const text of ['MONITOR_SLEEP_MINUTES=0', 'MONITOR_SLEEP_MINUTES=1', 'MONITOR_SLEEP_MINUTES=4',
+    'MONITOR_SLEEP_MINUTES=5', 'MONITOR_SLEEP_MINUTES=9',
     'MONITOR_SLEEP_MINUTES=N', 'MONITOR_SLEEP_MINUTES=1441', 'MONITOR_SLEEP_MINUTES=1.5',
     'MONITOR_SLEEP_MINUTES=15\nStill working.', 'Example: MONITOR_SLEEP_MINUTES=15']) {
     const h = harness(); await h.start();
+    await h.status('', '', { isGenerating: true });
     assert.equal((await h.status('reply', text)).action, 'sendContinue', text);
     assert.equal((await h.view()).wakeAt, null);
+  }
+  for (const minutes of [10, 1440]) {
+    const h = harness(); await h.start();
+    await h.status('', '', { isGenerating: true });
+    assert.equal((await h.status('reply', `MONITOR_SLEEP_MINUTES=${minutes}`)).action, undefined);
+    assert.equal((await h.view()).wakeAt, h.now() + minutes * 60000);
   }
   const h = harness(); await h.start(2);
   const action = await h.status('reply', 'MONITOR_SLEEP_MINUTES=15', {}, 2);
   assert.equal(action.action, 'sendContinue');
-  assert.doesNotMatch(action.prompt, /Gemini quota is counted per turn|MONITOR_SLEEP_MINUTES/);
+  assert.doesNotMatch(action.prompt, /My Gemini usage is charged per turn|MONITOR_SLEEP_MINUTES/);
 });
 
 test('manual activity and pause are respected during a wait', async () => {
   const h = harness(); await h.start();
   await h.status('', '', { isGenerating: true });
-  await h.status('sleep', 'MONITOR_SLEEP_MINUTES=5');
+  await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10');
   await h.send({ type: 'setPaused', tabId: 1, paused: true });
-  h.advance(300000);
-  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=5')).action, undefined);
+  h.advance(600000);
+  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10')).action, undefined);
   await h.send({ type: 'setPaused', tabId: 1, paused: false });
-  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=5')).action, 'sendContinue');
+  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10')).action, 'sendContinue');
   await h.ack();
-  await h.status('sleep-again', 'MONITOR_SLEEP_MINUTES=5');
+  await h.status('sleep-again', 'MONITOR_SLEEP_MINUTES=10');
   await h.status('', '', { isGenerating: true });
   assert.equal((await h.view()).wakeAt, null);
   assert.equal((await h.view()).isGenerating, true);
@@ -183,12 +191,12 @@ test('a fresh Gemini Start ignores the old wait but honors waits from its runnin
   assert.equal(first.action, 'sendContinue');
   assert.equal((await h.view()).wakeAt, null);
   await h.ack();
-  await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=5');
-  assert.equal((await h.view()).wakeAt, h.now() + 300000);
+  await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=10');
+  assert.equal((await h.view()).wakeAt, h.now() + 600000);
   await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
   await h.start();
   h.boot();
-  const restarted = await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=5');
+  const restarted = await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=10');
   assert.equal(restarted.action, 'sendContinue');
   assert.equal((await h.view()).wakeAt, null);
 
@@ -250,7 +258,7 @@ test('Gemini repeats full guidance after four short continuations across rounds 
   await h.send({ type: 'saveAgentInstructions', text: '# Style\nKeep language clear.' });
   await h.send({ type: 'historyScanComplete', url: geminiUrl, workedSeconds: 20000 });
   const first = await h.status('initial', 'Work remains.');
-  const footer = first.prompt.slice(first.prompt.indexOf("The user's Gemini quota"));
+  const footer = first.prompt.slice(first.prompt.indexOf("My Gemini usage"));
   assert.match(first.prompt, /^This is an automated continuation/);
   assert.doesNotMatch(first.prompt, /compaction|harness|Gemini Task guidance|If an external job|Do not create a Gemini scheduled/);
   assert.ok(first.prompt.indexOf('Global AGENTS.md') < first.prompt.indexOf(footer));
@@ -310,9 +318,9 @@ test('Gemini refreshes changed instructions immediately and counts only accepted
   await h.ack();
   const review = await h.status('finished', 'TASK_FINISHED', { latestUserText: next.prompt });
   await h.ack('sendTerminalReview');
-  await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=5', { latestUserText: review.prompt });
-  h.advance(300000);
-  const wake = await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=5', { latestUserText: review.prompt });
+  await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
+  h.advance(600000);
+  const wake = await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
   assert.equal(wake.prompt, review.prompt);
   assert.equal(wake.prompt.split('Global AGENTS.md').length - 1, 1);
 });
