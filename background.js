@@ -32,7 +32,7 @@ const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use ne
 const AUTOMATION_NOTE =
   "This is an automated continuation. Use your judgment. Pick up the original goal from its current state and apply the guidance below where it helps.";
 
-const GEMINI_GUIDANCE = "My Gemini usage is charged per turn: 5 or 10 tool calls cost the same as using the full turn. The observed limit is 120 model calls (about 119 tool steps). For this long-horizon task, I want you to use the full available budget efficiently for meaningful progress toward my goal. While one step waits, advance other relevant, authorized work and follow through on results in the same turn.\n\nWhen you need to wait, use your built-in Remote computer to sleep within this turn. For long waits, sleep 480–540 seconds per call, below the observed 600-second per-call timeout. Use shorter sleeps when appropriate and set any notification timeout longer than the sleep. Check the job afterward and repeat if needed. Prefer useful work and these longer waits over frequent short polling. Do not end your turn just because a job is running, and avoid filler. Finish when the goal is verified or no authorized progress is possible without user action. The monitor continues when your turn ends.";
+const GEMINI_GUIDANCE = "My Gemini usage is charged per turn: 5 or 10 tool calls cost the same as using the full turn. The observed limit is 120 model calls (about 119 tool steps). For this long-horizon task, I want you to use the full available budget efficiently for meaningful progress toward my goal. While one step waits, advance other relevant, authorized work and follow through on results in the same turn.\n\nWhen you need to wait, use your built-in Remote computer to sleep within this turn for as long as needed. Set any notification timeout to cover the planned wait. Check the job afterward, then continue working. Prefer useful work and appropriate waits over frequent short polling. Do not end your turn just because a job is running, and avoid filler. Finish when the goal is verified or no authorized progress is possible without user action. The monitor continues when your turn ends.";
 
 const HOUSEKEEPING_GUIDANCE =
   "Make the active work easy to find, understand, and maintain. Use your judgment to consolidate scattered work and remove redundant code, tests, docs, or artifacts where it helps. Preserve useful checks, unique evidence, and unrelated work. Finish when the next person or agent can pick up the work easily and further cleanup would add little value.";
@@ -67,7 +67,7 @@ const RECOVERY_CHECK_PROMPT = "Just reply to me: how is everything? Give me a br
 function promptWithoutGeminiGuidance(prompt) {
   const text = String(prompt || "");
   if (text.endsWith(GEMINI_GUIDANCE)) return text.slice(0, -GEMINI_GUIDANCE.length).trimEnd();
-  const legacyFooter = text.search(/\n\n(?:The user's Gemini quota|My Gemini usage)[\s\S]*MONITOR_SLEEP_MINUTES=/);
+  const legacyFooter = text.search(/\n\n(?:The user's Gemini quota is counted per turn|My Gemini usage is charged per turn)\b/);
   return legacyFooter >= 0 ? text.slice(0, legacyFooter).trimEnd() : text;
 }
 

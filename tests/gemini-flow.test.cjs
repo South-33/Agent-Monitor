@@ -89,8 +89,8 @@ test('Remote computer waits stay in the active turn and count as work across res
   const h = harness(); await h.start();
   const first = await h.status('initial', 'Work remains.');
   assert.match(first.prompt, /Remote computer/);
-  assert.match(first.prompt, /480–540 seconds/);
-  assert.match(first.prompt, /observed 600-second/);
+  assert.match(first.prompt, /sleep within this turn for as long as needed/);
+  assert.doesNotMatch(first.prompt, /480|540|600|sleep cap|per-call timeout/);
   assert.doesNotMatch(first.prompt, /MONITOR_SLEEP_MINUTES/);
   await h.ack();
   await h.status('', '', { isGenerating: true });
@@ -306,7 +306,7 @@ test('upgrading an old Reconsider timer preserves its review contract', async ()
   assert.equal(action.prompt, review.prompt);
 });
 
-test('old full prompts do not retain obsolete monitor-sleep instructions', async () => {
+test('old full prompts do not retain obsolete sleep markers or wait caps', async () => {
   const h = harness(); await h.start();
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the agreed experiment.' });
   const first = await h.status('initial', 'Work remains.');
@@ -319,7 +319,7 @@ test('old full prompts do not retain obsolete monitor-sleep instructions', async
   await h.ack('sendTerminalReview');
   const state = h.local.runtime.states[1];
   state.terminalReviewPrompt = review.prompt.slice(0, review.prompt.indexOf('My Gemini usage'))
-    + 'My Gemini usage is charged per turn.\n\nEnd with MONITOR_SLEEP_MINUTES=N to wait.';
+    + 'My Gemini usage is charged per turn.\n\nSleep 480–540 seconds below the 600-second timeout.';
   state.phase = 'sleeping'; state.sleepResumePhase = 'waiting-for-terminal-review';
   state.wakeAt = h.now() + 86400000;
   const previousReview = state.terminalReviewPrompt;
@@ -327,5 +327,7 @@ test('old full prompts do not retain obsolete monitor-sleep instructions', async
   const refreshed = await h.status('old-review', 'Work remains.', { latestUserText: previousReview });
   assert.equal(refreshed.action, 'sendTerminalReview');
   assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);
+  assert.doesNotMatch(refreshed.prompt, /480|540|600-second/);
+  assert.match(refreshed.prompt, /for as long as needed/);
   assert.match(refreshed.prompt, /Remote computer/);
 });
