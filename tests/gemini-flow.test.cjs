@@ -68,7 +68,7 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
   const action = await h.status('first', 'More work remains.');
   assert.equal(action.action, 'sendContinue');
   assert.match(action.prompt, /Finish the agreed experiment/);
-  assert.match(action.prompt, /MONITOR_SLEEP_MINUTES=N/);
+  assert.match(action.prompt, /Remote computer/);
   assert.match(action.prompt, /Goal contract/);
   const gptAction = await h.status('gpt-first', 'More work remains.', {}, 2);
   assert.match(gptAction.prompt, /Finish the agreed experiment/);
@@ -85,35 +85,30 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
   assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.reviewWorkflow, true);
 });
 
-test('timed waits survive restart, do not count as work, and resume once', async () => {
-  const h = harness();
-  await h.start();
-  await h.status('', '', { isGenerating: true });
-  h.advance(125000);
-  const sleep = 'Training needs time.\nMONITOR_SLEEP_MINUTES=15';
-  assert.equal((await h.status('sleep-one', sleep)).action, undefined);
-  const state = await h.view();
-  assert.equal(state.phase, 'sleeping');
-  assert.equal(state.workedSeconds, 125);
-  assert.equal(state.wakeAt, h.now() + 900000);
-  h.advance(600000);
-  h.boot();
-  assert.equal((await h.status('sleep-one', sleep)).action, undefined);
-  assert.equal((await h.view()).workedSeconds, 125);
-  h.advance(300000);
-  await h.alarm();
-  assert.equal(h.deliveries.at(-1).message.type, 'wakeMonitor');
-  assert.equal((await h.status('sleep-one', sleep, { composerEmpty: false })).action, undefined);
-  const next = await h.status('sleep-one', sleep);
-  assert.equal(next.action, 'sendContinue');
+test('Remote computer waits stay in the active turn and count as work across restart', async () => {
+  const h = harness(); await h.start();
+  const first = await h.status('initial', 'Work remains.');
+  assert.match(first.prompt, /Remote computer/);
+  assert.match(first.prompt, /480–540 seconds/);
+  assert.match(first.prompt, /observed 600-second/);
+  assert.doesNotMatch(first.prompt, /MONITOR_SLEEP_MINUTES/);
   await h.ack();
-  assert.equal((await h.status('sleep-one', sleep)).action, undefined);
-  assert.equal((await h.view()).wakeAt, null);
+  await h.status('', '', { isGenerating: true });
+  h.advance(480000);
+  h.boot();
+  assert.equal((await h.status('', '', { isGenerating: true })).action, undefined);
+  assert.equal((await h.view()).workedSeconds, 480);
+  assert.equal((await h.view()).isGenerating, true);
+  h.advance(60000);
+  const next = await h.status('wait-done', 'The result is ready.', { latestUserText: first.prompt });
+  assert.equal(next.action, 'sendContinue');
+  assert.equal((await h.view()).workedSeconds, 540);
+  await h.ack();
+  assert.equal((await h.status('wait-done', 'The result is ready.')).action, undefined);
 });
 
-test('Housekeeping and Reconsider retain their contracts across waits', async () => {
-  const h = harness();
-  await h.start();
+test('Housekeeping and Reconsider continue on each completed reply', async () => {
+  const h = harness(); await h.start();
   await h.send({ type: 'saveSettings', tabId: 1, settings: { housekeeping: true } });
   let action = await h.status('initial', 'Work remains.');
   await h.ack();
@@ -122,11 +117,8 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
     await h.ack();
   }
   assert.match(action.prompt, /Housekeeping contract/);
-  const sleep = 'Wait for the file operation.\nMONITOR_SLEEP_MINUTES=10';
-  await h.status('cleanup-sleep', sleep, { latestUserText: action.prompt });
-  h.advance(600000);
-  action = await h.status('cleanup-sleep', sleep, { latestUserText: action.prompt });
-  assert.match(action.prompt, /Housekeeping contract/);
+  action = await h.status('cleanup-working', 'Work remains.', { latestUserText: action.prompt });
+  assert.equal(action.prompt, 'Continue the Housekeeping contract.');
   await h.ack();
   action = await h.status('cleanup-done', 'HOUSEKEEPING_FINISHED', { latestUserText: action.prompt });
   assert.match(action.prompt, /Goal contract/);
@@ -134,10 +126,7 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
   action = await h.status('goal-done', 'TASK_FINISHED', { latestUserText: action.prompt });
   assert.equal(action.action, 'sendTerminalReview');
   await h.ack('sendTerminalReview');
-  const reviewPrompt = action.prompt;
-  await h.status('review-sleep', sleep, { latestUserText: reviewPrompt });
-  h.advance(600000);
-  action = await h.status('review-sleep', sleep, { latestUserText: reviewPrompt });
+  action = await h.status('review-working', 'Checking the evidence.', { latestUserText: action.prompt });
   assert.equal(action.action, 'sendTerminalReview');
   assert.match(action.prompt, /Reconsider contract/);
   await h.ack('sendTerminalReview');
@@ -146,66 +135,45 @@ test('Housekeeping and Reconsider retain their contracts across waits', async ()
   assert.equal((await h.view()).paused, true);
 });
 
-test('only a final valid sleep marker from a completed Gemini reply can delay work', async () => {
-  for (const text of ['MONITOR_SLEEP_MINUTES=0', 'MONITOR_SLEEP_MINUTES=1', 'MONITOR_SLEEP_MINUTES=4',
-    'MONITOR_SLEEP_MINUTES=5', 'MONITOR_SLEEP_MINUTES=9',
-    'MONITOR_SLEEP_MINUTES=N', 'MONITOR_SLEEP_MINUTES=1441', 'MONITOR_SLEEP_MINUTES=1.5',
-    'MONITOR_SLEEP_MINUTES=15\nStill working.', 'Example: MONITOR_SLEEP_MINUTES=15']) {
+test('obsolete monitor sleep markers never delay the next continuation', async () => {
+  for (const minutes of [5, 10, 1440]) {
     const h = harness(); await h.start();
     await h.status('', '', { isGenerating: true });
-    assert.equal((await h.status('reply', text)).action, 'sendContinue', text);
-    assert.equal((await h.view()).wakeAt, null);
+    const reply = `MONITOR_SLEEP_MINUTES=${minutes}`;
+    const action = await h.status('old-marker', reply);
+    assert.equal(action.action, 'sendContinue');
+    assert.equal((await h.view()).wakeAt, undefined);
+    await h.ack(); h.boot();
+    assert.equal((await h.status('old-marker', reply)).action, undefined);
+    await h.alarm();
+    assert.ok(h.deliveries.every(entry => entry.message.type !== 'wakeMonitor'));
   }
-  for (const minutes of [10, 1440]) {
+});
+
+test('upgrading an old timer resumes immediately while preserving Pause', async () => {
+  for (const paused of [false, true]) {
     const h = harness(); await h.start();
-    await h.status('', '', { isGenerating: true });
-    assert.equal((await h.status('reply', `MONITOR_SLEEP_MINUTES=${minutes}`)).action, undefined);
-    assert.equal((await h.view()).wakeAt, h.now() + minutes * 60000);
+    Object.assign(h.local.runtime.states[1], {
+      phase: paused ? 'paused' : 'sleeping', paused,
+      resumePhase: paused ? 'sleeping' : null,
+      sleepResumePhase: 'watching', sleepResponseKey: 'old-marker',
+      wakeAt: h.now() + 86400000, ignoreInitialSleep: true,
+      cycleTask: 'goal',
+    });
+    h.boot();
+    const view = await h.view();
+    assert.equal(view.phase, paused ? 'paused' : 'watching');
+    assert.equal(view.paused, paused);
+    assert.equal(view.wakeAt, undefined);
+    for (const field of ['wakeAt', 'sleepResumePhase', 'sleepResponseKey', 'ignoreInitialSleep']) {
+      assert.equal(field in h.local.runtime.states[1], false);
+    }
+    if (paused) {
+      assert.equal((await h.status('old-marker', 'MONITOR_SLEEP_MINUTES=1440')).action, undefined);
+      await h.send({ type: 'setPaused', tabId: 1, paused: false });
+    }
+    assert.equal((await h.status('old-marker', 'MONITOR_SLEEP_MINUTES=1440')).action, 'sendContinue');
   }
-  const h = harness(); await h.start(2);
-  const action = await h.status('reply', 'MONITOR_SLEEP_MINUTES=15', {}, 2);
-  assert.equal(action.action, 'sendContinue');
-  assert.doesNotMatch(action.prompt, /My Gemini usage is charged per turn|MONITOR_SLEEP_MINUTES/);
-});
-
-test('manual activity and pause are respected during a wait', async () => {
-  const h = harness(); await h.start();
-  await h.status('', '', { isGenerating: true });
-  await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10');
-  await h.send({ type: 'setPaused', tabId: 1, paused: true });
-  h.advance(600000);
-  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10')).action, undefined);
-  await h.send({ type: 'setPaused', tabId: 1, paused: false });
-  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=10')).action, 'sendContinue');
-  await h.ack();
-  await h.status('sleep-again', 'MONITOR_SLEEP_MINUTES=10');
-  await h.status('', '', { isGenerating: true });
-  assert.equal((await h.view()).wakeAt, null);
-  assert.equal((await h.view()).isGenerating, true);
-});
-
-test('a fresh Gemini Start ignores the old wait but honors waits from its running reply', async () => {
-  const h = harness(); await h.start();
-  const oldReply = 'Waiting for training.\nMONITOR_SLEEP_MINUTES=18';
-  const first = await h.status('old-sleep', oldReply);
-  assert.equal(first.action, 'sendContinue');
-  assert.equal((await h.view()).wakeAt, null);
-  await h.ack();
-  await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=10');
-  assert.equal((await h.view()).wakeAt, h.now() + 600000);
-  await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
-  await h.start();
-  h.boot();
-  const restarted = await h.status('new-sleep', 'MONITOR_SLEEP_MINUTES=10');
-  assert.equal(restarted.action, 'sendContinue');
-  assert.equal((await h.view()).wakeAt, null);
-
-  await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
-  await h.start();
-  assert.equal((await h.status('', '', { isGenerating: true })).action, undefined);
-  h.boot();
-  assert.equal((await h.status('running-finished', oldReply)).action, undefined);
-  assert.equal((await h.view()).wakeAt, h.now() + 1080000);
 });
 
 test('quota pauses stop continuations and retain sanitized banner evidence across restart', async () => {
@@ -229,13 +197,13 @@ test('quota pauses stop continuations and retain sanitized banner evidence acros
   assert.equal((await h.send({ type: 'getDiagnostics' })).events.filter(entry => entry.event === 'quota-limit').length, 1);
 });
 
-test('a stale reply cannot put Reconsider to sleep', async () => {
+test('obsolete markers in stale replies do not advance Reconsider', async () => {
   const h = harness(); await h.start();
   const review = await h.status('finished', 'TASK_FINISHED');
   assert.equal(review.action, 'sendTerminalReview');
   await h.ack('sendTerminalReview');
   assert.equal((await h.status('old-sleep', 'MONITOR_SLEEP_MINUTES=15', { latestUserText: 'An older prompt' })).action, undefined);
-  assert.equal((await h.view()).wakeAt, null);
+  assert.equal((await h.view()).wakeAt, undefined);
   assert.equal((await h.view()).phase, 'waiting-for-terminal-review');
 });
 
@@ -262,7 +230,7 @@ test('Gemini repeats full guidance after four short continuations across rounds 
   assert.match(first.prompt, /^This is an automated continuation/);
   assert.doesNotMatch(first.prompt, /compaction|harness|Gemini Task guidance|If an external job|Do not create a Gemini scheduled/);
   assert.ok(first.prompt.indexOf('Global AGENTS.md') < first.prompt.indexOf(footer));
-  assert.ok(first.prompt.endsWith('then sends the next prompt.'));
+  assert.ok(first.prompt.endsWith('The monitor continues when your turn ends.'));
   await h.ack();
   let previous = first;
   for (let round = 0; round < 2; round++) {
@@ -310,7 +278,7 @@ test('Gemini refreshes changed instructions immediately and counts only accepted
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Verify the updated goal.' });
   next = await h.status('third', 'Work remains.', { latestUserText: next.prompt });
   assert.match(next.prompt, /Verify the updated goal/);
-  assert.match(next.prompt, /MONITOR_SLEEP_MINUTES=N/);
+  assert.match(next.prompt, /Remote computer/);
   await h.ack();
   await h.send({ type: 'saveAgentInstructions', text: '# Style\nUse clear language.' });
   next = await h.status('fourth', 'Work remains.', { latestUserText: next.prompt });
@@ -318,9 +286,46 @@ test('Gemini refreshes changed instructions immediately and counts only accepted
   await h.ack();
   const review = await h.status('finished', 'TASK_FINISHED', { latestUserText: next.prompt });
   await h.ack('sendTerminalReview');
-  await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
-  h.advance(600000);
-  const wake = await h.status('review-sleep', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
-  assert.equal(wake.prompt, review.prompt);
-  assert.equal(wake.prompt.split('Global AGENTS.md').length - 1, 1);
+  const continued = await h.status('review-continues', 'Checking the evidence.', { latestUserText: review.prompt });
+  assert.equal(continued.prompt, review.prompt);
+  assert.equal(continued.prompt.split('Global AGENTS.md').length - 1, 1);
+});
+
+test('upgrading an old Reconsider timer preserves its review contract', async () => {
+  const h = harness(); await h.start();
+  const review = await h.status('finished', 'TASK_FINISHED');
+  await h.ack('sendTerminalReview');
+  Object.assign(h.local.runtime.states[1], {
+    phase: 'sleeping', sleepResumePhase: 'waiting-for-terminal-review',
+    wakeAt: h.now() + 86400000, sleepResponseKey: 'old-review-wait',
+  });
+  h.boot();
+  assert.equal((await h.view()).phase, 'waiting-for-terminal-review');
+  const action = await h.status('old-review-wait', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
+  assert.equal(action.action, 'sendTerminalReview');
+  assert.equal(action.prompt, review.prompt);
+});
+
+test('old full prompts do not retain obsolete monitor-sleep instructions', async () => {
+  const h = harness(); await h.start();
+  await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the agreed experiment.' });
+  const first = await h.status('initial', 'Work remains.');
+  await h.ack();
+  const oldPrompt = first.prompt.slice(0, first.prompt.indexOf('My Gemini usage'))
+    + "The user's Gemini quota is counted per turn.\n\nEnd with MONITOR_SLEEP_MINUTES=N to wait.";
+  await h.send({ type: 'saveContinuePreset', index: 0, text: oldPrompt });
+  assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.continuePrompt, 'Finish the agreed experiment.');
+  const review = await h.status('finished', 'TASK_FINISHED');
+  await h.ack('sendTerminalReview');
+  const state = h.local.runtime.states[1];
+  state.terminalReviewPrompt = review.prompt.slice(0, review.prompt.indexOf('My Gemini usage'))
+    + 'My Gemini usage is charged per turn.\n\nEnd with MONITOR_SLEEP_MINUTES=N to wait.';
+  state.phase = 'sleeping'; state.sleepResumePhase = 'waiting-for-terminal-review';
+  state.wakeAt = h.now() + 86400000;
+  const previousReview = state.terminalReviewPrompt;
+  h.boot();
+  const refreshed = await h.status('old-review', 'Work remains.', { latestUserText: previousReview });
+  assert.equal(refreshed.action, 'sendTerminalReview');
+  assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);
+  assert.match(refreshed.prompt, /Remote computer/);
 });

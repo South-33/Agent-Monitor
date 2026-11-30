@@ -32,7 +32,7 @@ const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use ne
 const AUTOMATION_NOTE =
   "This is an automated continuation. Use your judgment. Pick up the original goal from its current state and apply the guidance below where it helps.";
 
-const GEMINI_GUIDANCE = "My Gemini usage is charged per turn: 5 or 10 tool calls cost the same as using the full turn. The observed limit is 120 model calls (about 119 tool steps). For this long-horizon task, I want you to use the full available budget efficiently for meaningful progress toward my goal. While one step waits, use your judgment to advance other relevant, authorized work, then follow through on results in the same turn. Keep short waits within the turn; if nothing else is useful, wait and check at sensible intervals. Avoid unnecessary polling and filler, but do not end early just to avoid waiting. Finish when the goal is verified or progress requires user action.\n\nMonitor sleep is a fallback near the call limit with work pending, or for a longer wait when no other useful work remains. To request a wait, end your reply with MONITOR_SLEEP_MINUTES=N on its own final line. Replace N with a whole number from 10 to 1440. The monitor waits that many minutes after your reply ends, then sends the next prompt.";
+const GEMINI_GUIDANCE = "My Gemini usage is charged per turn: 5 or 10 tool calls cost the same as using the full turn. The observed limit is 120 model calls (about 119 tool steps). For this long-horizon task, I want you to use the full available budget efficiently for meaningful progress toward my goal. While one step waits, advance other relevant, authorized work and follow through on results in the same turn.\n\nWhen you need to wait, use your built-in Remote computer to sleep within this turn. For long waits, sleep 480–540 seconds per call, below the observed 600-second per-call timeout. Use shorter sleeps when appropriate and set any notification timeout longer than the sleep. Check the job afterward and repeat if needed. Prefer useful work and these longer waits over frequent short polling. Do not end your turn just because a job is running, and avoid filler. Finish when the goal is verified or no authorized progress is possible without user action. The monitor continues when your turn ends.";
 
 const HOUSEKEEPING_GUIDANCE =
   "Make the active work easy to find, understand, and maintain. Use your judgment to consolidate scattered work and remove redundant code, tests, docs, or artifacts where it helps. Preserve useful checks, unique evidence, and unrelated work. Finish when the next person or agent can pick up the work easily and further cleanup would add little value.";
@@ -66,7 +66,9 @@ const RECOVERY_CHECK_PROMPT = "Just reply to me: how is everything? Give me a br
 
 function promptWithoutGeminiGuidance(prompt) {
   const text = String(prompt || "");
-  return text.endsWith(GEMINI_GUIDANCE) ? text.slice(0, -GEMINI_GUIDANCE.length).trimEnd() : text;
+  if (text.endsWith(GEMINI_GUIDANCE)) return text.slice(0, -GEMINI_GUIDANCE.length).trimEnd();
+  const legacyFooter = text.search(/\n\n(?:The user's Gemini quota|My Gemini usage)[\s\S]*MONITOR_SLEEP_MINUTES=/);
+  return legacyFooter >= 0 ? text.slice(0, legacyFooter).trimEnd() : text;
 }
 
 function promptWithoutInstructions(prompt) {
@@ -219,7 +221,7 @@ function recordDiagnostic(event, details = {}) {
     phase: new Set([
       "watching", "working", "paused", "sending-continue", "waiting-for-response",
       "sending-handoff", "sending-terminal-review", "waiting-for-terminal-review",
-      "waiting-for-handoff", "opening-new-chat", "threshold-waiting", "finished", "sleeping",
+      "waiting-for-handoff", "opening-new-chat", "threshold-waiting", "finished",
     ]),
     promptMode: DIAGNOSTIC_PROMPT_MODES,
     reviewCheck: new Set(["no-new-response", "user-message-missing", "prompt-mismatch", "reply-empty"]),
@@ -360,6 +362,10 @@ async function initialize() {
   for (const [tabId, state] of Object.entries(runtime.states || {})) {
     const id = Number(tabId);
     state.tabId = id;
+    // Resume the current contract when upgrading from monitor-managed waits.
+    if (state.phase === "sleeping") state.phase = state.sleepResumePhase || "watching";
+    if (state.resumePhase === "sleeping") state.resumePhase = state.sleepResumePhase || "watching";
+    for (const field of ["wakeAt", "sleepResumePhase", "sleepResponseKey", "ignoreInitialSleep"]) delete state[field];
     if (state.goalTurnPending === undefined) {
       state.goalTurnPending = state.cycleTask === "goal"
         && ["waiting-for-response", "working", "threshold-waiting"].includes(state.resumePhase || state.phase);
@@ -543,13 +549,6 @@ function terminalStatus(text, task = "goal") {
   const outcomes = task === "reconsider" ? "FINISHED|BLOCKED|CONTINUE" : "FINISHED|BLOCKED";
   const match = finalLine.match(new RegExp(`^(?:${marker})[\\s_:-]*(${outcomes})[.!]?$`, "i"));
   return match ? match[1].toLowerCase() : null;
-}
-
-function requestedSleepMinutes(text) {
-  const lastLine = String(text || "").trim().split(/\r?\n/).at(-1)?.trim();
-  const match = lastLine?.match(/^MONITOR_SLEEP_MINUTES=([1-9]\d{0,3})$/);
-  const minutes = match ? Number(match[1]) : 0;
-  return minutes >= 10 && minutes <= 1440 ? minutes : null;
 }
 
 function relayPrompt(handoff, state, instructions) {
@@ -1027,7 +1026,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         const existing = states.get(tabId);
         const state = newState(message.url, null, tabId);
-        state.ignoreInitialSleep = isGeminiUrl(message.url);
         if (!targetMatches(tabId) && existing?.conversationKey === state.conversationKey
             && Number.isFinite(existing.handoffOffsetSeconds)) {
           state.handoffOffsetSeconds = existing.handoffOffsetSeconds;
@@ -1122,7 +1120,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         logFileError,
         connected: Boolean(lastSeen && Date.now() - lastSeen < 15000),
         paused: Boolean(state?.paused),
-        wakeAt: state?.wakeAt || null,
       });
       return;
     }
@@ -1247,8 +1244,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             syncKeepAwake();
           }
           state.phase = "sending-continue";
-          state.wakeAt = null;
-          state.sleepResumePhase = null;
           state.cycleTask = message.kind;
           state.goalTurnPending = false;
           state.pendingInstructionRefreshAt = null;
@@ -1306,10 +1301,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       const state = getState(tabId, states.get(tabId)?.url || "");
-      if (state.wakeAt && Date.now() < state.wakeAt) {
-        sendResponse({ ok: false, error: "This task is waiting for its requested wake time." });
-        return;
-      }
       if (state.paused) {
         sendResponse({ ok: false, error: "Resume monitoring before retrying." });
         return;
@@ -1758,14 +1749,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.isGenerating) {
-      // This reply is still running when Start is pressed, so its wait is new.
-      state.ignoreInitialSleep = false;
-      // A user-started turn supersedes an outstanding wait.
-      if (state.wakeAt) {
-        state.wakeAt = null;
-        state.phase = state.sleepResumePhase || "watching";
-        state.sleepResumePhase = null;
-      }
       let changed = false;
       if (state.terminalReviewIdleSince) {
         state.terminalReviewIdleSince = null;
@@ -1810,37 +1793,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         + Math.max(0, (Date.now() - state.activeStartedAt) / 1000);
       state.activeStartedAt = null;
       await persistRuntime();
-    }
-
-    if (state.wakeAt) {
-      const newReply = message.responseKey && message.responseKey !== state.sleepResponseKey;
-      if (!newReply && Date.now() < state.wakeAt) { sendResponse({}); return; }
-      if (message.composerEmpty === false) { sendResponse({}); return; }
-      state.wakeAt = null;
-      state.phase = state.sleepResumePhase || "watching";
-      state.sleepResumePhase = null;
-      await persistRuntime();
-    }
-    if (state.ignoreInitialSleep && message.responseKey) {
-      // A fresh run must not adopt a wait from the reply already on screen.
-      state.sleepResponseKey = message.responseKey;
-      state.ignoreInitialSleep = false;
-    }
-    const sleepMinutes = isGeminiUrl(url) && message.latestResponseIsSubstantive !== false
-      ? requestedSleepMinutes(message.latestResponseText) : null;
-    if (sleepMinutes && message.responseKey && message.responseKey !== state.lastResponseKey
-        && message.responseKey !== state.sleepResponseKey && message.composerEmpty !== false
-        && !SENDING_PHASES.has(state.phase)
-        && (state.phase !== "waiting-for-terminal-review"
-          || sameSubmittedPrompt(message.latestUserText, state.terminalReviewPrompt))) {
-      state.sleepResumePhase = state.phase;
-      state.sleepResponseKey = message.responseKey;
-      state.wakeAt = Date.now() + sleepMinutes * 60000;
-      state.phase = "sleeping";
-      state.issue = "";
-      await persistRuntime();
-      sendResponse({});
-      return;
     }
 
     const deliveryTimedOut = message.recoveryReason === "message-delivery-timeout";
@@ -2175,12 +2127,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
   await validateTargetTabs();
   for (const tabId of settings.targetTabIds) {
-    const sleeping = states.get(tabId);
-    if (sleeping?.wakeAt && !sleeping.paused && Date.now() >= sleeping.wakeAt) {
-      try { await chrome.tabs.sendMessage(tabId, { type: "wakeMonitor" }, { frameId: 0 }); }
-      catch { await injectTargetTab(tabId); }
-      continue;
-    }
     const lastSeen = lastSeenAt.get(tabId) || 0;
     if (Date.now() - lastSeen < 30000) continue;
     const state = states.get(tabId);
