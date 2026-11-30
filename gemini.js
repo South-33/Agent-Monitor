@@ -25,6 +25,7 @@
 
   globalThis.AgentMonitorGemini = {
     editor,
+    hasAttachment: () => Boolean(editor()?.closest("input-container")?.querySelector('button[aria-label="close attachment" i]')),
     isQuotaNotice,
     quotaEvidence() {
       const composer = document.querySelector('[aria-label="Enter a prompt for Gemini"]');

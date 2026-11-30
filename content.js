@@ -1405,7 +1405,7 @@ async function applyModelPreferences(preferences, cyclePrompt) {
 
 async function geminiCanAct(cyclePrompt = false, preferences = null) {
   const current = await sendRuntime({ type: 'isTargetTab', cyclePrompt });
-  return !stopped && !globalThis.__agentMonitorImageSending && current?.target && !current.paused && !isGenerating() && !hasBlockingUi()
+  return !stopped && !globalThis.__agentMonitorImageSending && current?.target && !current.paused && !isGenerating() && !hasBlockingUi() && !globalThis.AgentMonitorGemini?.hasAttachment?.()
     && (!preferences || (current.preferredModel === preferences.preferredModel
       && current.enforceModelPreferences === preferences.enforceModelPreferences));
 }
@@ -1419,7 +1419,7 @@ async function sendPrompt(text, requirePlugin = false, cyclePrompt = false) {
     return false;
   }
   const requested = normalizedText(text);
-  if (!requested || isGenerating() || hasBlockingUi()) {
+  if (!requested || isGenerating() || hasBlockingUi() || globalThis.AgentMonitorGemini?.hasAttachment?.()) {
     lastPromptFailureReason = 'composer-blocked';
     return false;
   }
@@ -1842,7 +1842,7 @@ async function scan() {
       latestResponseText,
       latestResponseIsSubstantive,
       latestUserText: generating ? "" : latestUserText(),
-      composerEmpty: generating ? false : !composerText(findComposer()),
+      composerEmpty: generating ? false : !composerText(findComposer()) && !globalThis.AgentMonitorGemini?.hasAttachment?.(),
     });
     if (await resolveMaterializationPermission()) return;
     if (result?.action && !manualActionRunning && !hasBlockingUi()

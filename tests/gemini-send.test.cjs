@@ -48,6 +48,11 @@ test('every Gemini continuation requires a fresh composer connector and preserve
   assert.equal(draft, 'A human draft');
   assert.equal(sends, 3);
   draft = '';
+  ctx.AgentMonitorGemini.hasAttachment = () => true;
+  assert.equal(await ctx.sendPrompt('Goal contract'), false);
+  assert.equal(sends, 3, 'an image-only draft must prevent automated sending');
+  assert.equal(mentions, 3, 'an image-only draft must not be changed to select a connector');
+  ctx.AgentMonitorGemini.hasAttachment = () => false;
   ctx.AgentMonitorGemini.selectConnector = async () => false;
   assert.equal(await ctx.sendPrompt('Goal contract'), false);
   assert.equal(sends, 3, 'a missing connector must prevent sending');
