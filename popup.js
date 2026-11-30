@@ -175,6 +175,7 @@ function renderStatus(result) {
   else if (value === "blocked") { label = "Blocked"; detail = "Waiting for you"; }
   else if (result.issue) { label = "Attention"; detail = result.issue; }
   else if (result.isGenerating) { label = "Working"; detail = countdown; }
+  else if (result.wakeAt) { label = "Sleeping"; detail = `Continue in ${formatCountdown(result.wakeAt - Date.now())}`; }
   else if (!result.connected) label = "Reconnecting";
   else label = PHASE_LABELS[result.phase] || "Watching";
 

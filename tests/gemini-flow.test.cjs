@@ -134,45 +134,80 @@ test('Housekeeping and Reconsider continue on each completed reply', async () =>
   assert.equal((await h.view()).paused, true);
 });
 
-test('obsolete monitor sleep markers never delay the next continuation', async () => {
-  for (const minutes of [5, 10, 1440]) {
-    const h = harness(); await h.start();
-    await h.status('', '', { isGenerating: true });
-    const reply = `MONITOR_SLEEP_MINUTES=${minutes}`;
-    const action = await h.status('old-marker', reply);
-    assert.equal(action.action, 'sendContinue');
-    assert.equal((await h.view()).wakeAt, undefined);
-    await h.ack(); h.boot();
-    assert.equal((await h.status('old-marker', reply)).action, undefined);
-    await h.alarm();
-    assert.ok(h.deliveries.every(entry => entry.message.type !== 'wakeMonitor'));
-  }
+test('monitor sleep survives restart, wakes once, and excludes idle time', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true });
+  h.advance(60000);
+  const reply = 'Work pending.\nMONITOR_SLEEP_MINUTES=30';
+  assert.equal((await h.status('sleep', reply)).action, undefined);
+  const wakeAt = h.now() + 30 * 60000;
+  assert.equal((await h.view()).wakeAt, wakeAt);
+  assert.equal((await h.view()).phase, 'sleeping');
+  assert.equal((await h.view()).workedSeconds, 60);
+  h.advance(29 * 60000); h.boot();
+  assert.equal((await h.view()).wakeAt, wakeAt);
+  assert.equal((await h.status('sleep', reply)).action, undefined);
+  assert.equal((await h.view()).workedSeconds, 60);
+  h.advance(60000); await h.alarm();
+  assert.equal(h.deliveries.at(-1).message.type, 'wakeMonitor');
+  assert.equal((await h.status('sleep', reply, { composerEmpty: false })).action, undefined);
+  const action = await h.status('sleep', reply);
+  assert.equal(action.action, 'sendContinue');
+  await h.ack(); h.boot();
+  assert.equal((await h.status('sleep', reply)).action, undefined);
+  assert.equal((await h.view()).wakeAt, null);
 });
 
-test('upgrading an old timer resumes immediately while preserving Pause', async () => {
-  for (const paused of [false, true]) {
+test('fresh starts ignore old requests; running replies can request a new wait', async () => {
+  const h = harness(); await h.start();
+  const reply = 'MONITOR_SLEEP_MINUTES=60';
+  assert.equal((await h.status('old', reply)).action, 'sendContinue');
+  assert.equal((await h.view()).wakeAt, null);
+  await h.ack();
+  await h.status('', '', { isGenerating: true });
+  await h.status('new', reply);
+  assert.equal((await h.view()).phase, 'sleeping');
+  await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
+  await h.start();
+  assert.equal((await h.status('new', reply)).action, 'sendContinue');
+  assert.equal((await h.view()).wakeAt, null);
+});
+
+test('a newly accepted prompt can request sleep even if generation was not observed', async () => {
+  const h = harness(); await h.start();
+  const sent = await h.send({ type: 'sendCyclePrompt', tabId: 1, url: geminiUrl, kind: 'housekeeping' });
+  assert.equal(sent.ok, true);
+  await h.status('fast-reply', 'MONITOR_SLEEP_MINUTES=30');
+  assert.equal((await h.view()).phase, 'sleeping');
+});
+
+test('monitor waits respect Pause and are superseded by a running user turn', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true });
+  await h.status('sleep', 'MONITOR_SLEEP_MINUTES=60');
+  await h.send({ type: 'setPaused', tabId: 1, paused: true });
+  h.advance(61 * 60000); h.boot();
+  await h.alarm();
+  assert.ok(h.deliveries.every(entry => entry.message.type !== 'wakeMonitor'));
+  assert.equal((await h.status('sleep', 'MONITOR_SLEEP_MINUTES=60')).action, undefined);
+  await h.send({ type: 'setPaused', tabId: 1, paused: false });
+  await h.status('', '', { isGenerating: true });
+  assert.equal((await h.view()).wakeAt, null);
+  assert.equal((await h.status('manual', 'New work remains.')).action, 'sendContinue');
+});
+
+test('sleep markers require a valid final line and only affect Gemini', async () => {
+  for (const text of ['MONITOR_SLEEP_MINUTES=29', 'MONITOR_SLEEP_MINUTES=1441',
+    'MONITOR_SLEEP_MINUTES=30.5', 'Example MONITOR_SLEEP_MINUTES=30',
+    'MONITOR_SLEEP_MINUTES=30\nMore text']) {
     const h = harness(); await h.start();
-    Object.assign(h.local.runtime.states[1], {
-      phase: paused ? 'paused' : 'sleeping', paused,
-      resumePhase: paused ? 'sleeping' : null,
-      sleepResumePhase: 'watching', sleepResponseKey: 'old-marker',
-      wakeAt: h.now() + 86400000, ignoreInitialSleep: true,
-      cycleTask: 'goal',
-    });
-    h.boot();
-    const view = await h.view();
-    assert.equal(view.phase, paused ? 'paused' : 'watching');
-    assert.equal(view.paused, paused);
-    assert.equal(view.wakeAt, undefined);
-    for (const field of ['wakeAt', 'sleepResumePhase', 'sleepResponseKey', 'ignoreInitialSleep']) {
-      assert.equal(field in h.local.runtime.states[1], false);
-    }
-    if (paused) {
-      assert.equal((await h.status('old-marker', 'MONITOR_SLEEP_MINUTES=1440')).action, undefined);
-      await h.send({ type: 'setPaused', tabId: 1, paused: false });
-    }
-    assert.equal((await h.status('old-marker', 'MONITOR_SLEEP_MINUTES=1440')).action, 'sendContinue');
+    await h.status('', '', { isGenerating: true });
+    assert.equal((await h.status('invalid', text)).action, 'sendContinue');
+    assert.equal((await h.view()).wakeAt, null);
   }
+  const h = harness(); await h.start(2);
+  await h.status('', '', { isGenerating: true }, 2);
+  assert.equal((await h.status('gpt', 'MONITOR_SLEEP_MINUTES=60', {}, 2)).action, 'sendContinue');
 });
 
 test('quota pauses stop continuations and retain sanitized banner evidence across restart', async () => {
@@ -202,7 +237,7 @@ test('obsolete markers in stale replies do not advance Reconsider', async () => 
   assert.equal(review.action, 'sendTerminalReview');
   await h.ack('sendTerminalReview');
   assert.equal((await h.status('old-sleep', 'MONITOR_SLEEP_MINUTES=15', { latestUserText: 'An older prompt' })).action, undefined);
-  assert.equal((await h.view()).wakeAt, undefined);
+  assert.equal((await h.view()).wakeAt, null);
   assert.equal((await h.view()).phase, 'waiting-for-terminal-review');
 });
 
@@ -290,17 +325,15 @@ test('Gemini refreshes changed instructions immediately and counts only accepted
   assert.equal(continued.prompt.split('Global AGENTS.md').length - 1, 1);
 });
 
-test('upgrading an old Reconsider timer preserves its review contract', async () => {
+test('Reconsider resumes the same contract after its requested wait', async () => {
   const h = harness(); await h.start();
   const review = await h.status('finished', 'TASK_FINISHED');
   await h.ack('sendTerminalReview');
-  Object.assign(h.local.runtime.states[1], {
-    phase: 'sleeping', sleepResumePhase: 'waiting-for-terminal-review',
-    wakeAt: h.now() + 86400000, sleepResponseKey: 'old-review-wait',
-  });
-  h.boot();
-  assert.equal((await h.view()).phase, 'waiting-for-terminal-review');
-  const action = await h.status('old-review-wait', 'MONITOR_SLEEP_MINUTES=10', { latestUserText: review.prompt });
+  await h.status('', '', { isGenerating: true });
+  await h.status('review-wait', 'MONITOR_SLEEP_MINUTES=45', { latestUserText: review.prompt });
+  assert.equal((await h.view()).phase, 'sleeping');
+  h.boot(); h.advance(45 * 60000);
+  const action = await h.status('review-wait', 'MONITOR_SLEEP_MINUTES=45', { latestUserText: review.prompt });
   assert.equal(action.action, 'sendTerminalReview');
   assert.equal(action.prompt, review.prompt);
 });
@@ -322,7 +355,7 @@ test('old full prompts do not retain obsolete sleep markers or wait caps', async
   state.phase = 'sleeping'; state.sleepResumePhase = 'waiting-for-terminal-review';
   state.wakeAt = h.now() + 86400000;
   const previousReview = state.terminalReviewPrompt;
-  h.boot();
+  h.boot(); h.advance(86400000);
   const refreshed = await h.status('old-review', 'Work remains.', { latestUserText: previousReview });
   assert.equal(refreshed.action, 'sendTerminalReview');
   assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);

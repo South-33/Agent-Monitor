@@ -1896,6 +1896,7 @@ function handleVisibilityChange() {
 }
 
 function handleRuntimeMessage(message, _sender, sendResponse) {
+  if (message.type === 'wakeMonitor') { scheduleScan(0); sendResponse({ ok: true }); return false; }
   const cyclePrompt = message.type === "sendCyclePrompt";
   if (!cyclePrompt && message.type !== "manualSwap") return false;
   if (cyclePrompt) lastPromptFailureReason = "unknown";

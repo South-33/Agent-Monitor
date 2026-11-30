@@ -219,7 +219,7 @@ function recordDiagnostic(event, details = {}) {
     phase: new Set([
       "watching", "working", "paused", "sending-continue", "waiting-for-response",
       "sending-handoff", "sending-terminal-review", "waiting-for-terminal-review",
-      "waiting-for-handoff", "opening-new-chat", "threshold-waiting", "finished",
+      "waiting-for-handoff", "opening-new-chat", "threshold-waiting", "finished", "sleeping",
     ]),
     promptMode: DIAGNOSTIC_PROMPT_MODES,
     reviewCheck: new Set(["no-new-response", "user-message-missing", "prompt-mismatch", "reply-empty"]),
@@ -360,10 +360,6 @@ async function initialize() {
   for (const [tabId, state] of Object.entries(runtime.states || {})) {
     const id = Number(tabId);
     state.tabId = id;
-    // Resume the current contract when upgrading from monitor-managed waits.
-    if (state.phase === "sleeping") state.phase = state.sleepResumePhase || "watching";
-    if (state.resumePhase === "sleeping") state.resumePhase = state.sleepResumePhase || "watching";
-    for (const field of ["wakeAt", "sleepResumePhase", "sleepResponseKey", "ignoreInitialSleep"]) delete state[field];
     if (state.goalTurnPending === undefined) {
       state.goalTurnPending = state.cycleTask === "goal"
         && ["waiting-for-response", "working", "threshold-waiting"].includes(state.resumePhase || state.phase);
@@ -547,6 +543,13 @@ function terminalStatus(text, task = "goal") {
   const outcomes = task === "reconsider" ? "FINISHED|BLOCKED|CONTINUE" : "FINISHED|BLOCKED";
   const match = finalLine.match(new RegExp(`^(?:${marker})[\\s_:-]*(${outcomes})[.!]?$`, "i"));
   return match ? match[1].toLowerCase() : null;
+}
+
+function requestedSleepMinutes(text) {
+  const lastLine = String(text || "").trim().split(/\r?\n/).at(-1)?.trim();
+  const match = lastLine?.match(/^MONITOR_SLEEP_MINUTES=([1-9]\d{0,3})$/);
+  const minutes = match ? Number(match[1]) : 0;
+  return minutes >= 30 && minutes <= 1440 ? minutes : null;
 }
 
 function relayPrompt(handoff, state, instructions) {
@@ -749,6 +752,7 @@ function handoffInProgress(state) {
 
 
 function markTransientActionAccepted(state) {
+  if (isGeminiUrl(state.url)) state.ignoreInitialSleep = false;
   if (state.phase === "sending-continue" && state.cycleTask === "goal" && isGoalPrompt(state.actionPrompt)) {
     state.goalTurnPending = true;
   }
@@ -1023,6 +1027,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         const existing = states.get(tabId);
         const state = newState(message.url, null, tabId);
+        state.ignoreInitialSleep = isGeminiUrl(message.url);
         if (!targetMatches(tabId) && existing?.conversationKey === state.conversationKey
             && Number.isFinite(existing.handoffOffsetSeconds)) {
           state.handoffOffsetSeconds = existing.handoffOffsetSeconds;
@@ -1117,6 +1122,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         logFileError,
         connected: Boolean(lastSeen && Date.now() - lastSeen < 15000),
         paused: Boolean(state?.paused),
+        wakeAt: state?.wakeAt || null,
       });
       return;
     }
@@ -1240,6 +1246,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             syncKeepAwake();
           }
           state.phase = "sending-continue";
+          state.wakeAt = null;
+          state.sleepResumePhase = null;
           state.cycleTask = message.kind;
           state.goalTurnPending = false;
           state.pendingInstructionRefreshAt = null;
@@ -1297,6 +1305,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       const state = getState(tabId, states.get(tabId)?.url || "");
+      if (state.wakeAt && Date.now() < state.wakeAt) {
+        sendResponse({ ok: false, error: "This task is waiting for its requested wake time." });
+        return;
+      }
       if (state.paused) {
         sendResponse({ ok: false, error: "Resume monitoring before retrying." });
         return;
@@ -1745,6 +1757,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.isGenerating) {
+      // This reply is still running when Start is pressed, so its wait is new.
+      state.ignoreInitialSleep = false;
+      // A user-started turn supersedes an outstanding wait.
+      if (state.wakeAt) {
+        state.wakeAt = null;
+        state.phase = state.sleepResumePhase || "watching";
+        state.sleepResumePhase = null;
+      }
       let changed = false;
       if (state.terminalReviewIdleSince) {
         state.terminalReviewIdleSince = null;
@@ -1789,6 +1809,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         + Math.max(0, (Date.now() - state.activeStartedAt) / 1000);
       state.activeStartedAt = null;
       await persistRuntime();
+    }
+
+    if (state.wakeAt) {
+      const newReply = message.responseKey && message.responseKey !== state.sleepResponseKey;
+      if (!newReply && Date.now() < state.wakeAt) { sendResponse({}); return; }
+      if (message.composerEmpty === false) { sendResponse({}); return; }
+      state.wakeAt = null;
+      state.phase = state.sleepResumePhase || "watching";
+      state.sleepResumePhase = null;
+      await persistRuntime();
+    }
+    if (state.ignoreInitialSleep && message.responseKey) {
+      // A fresh run must not adopt a wait from the reply already on screen.
+      state.sleepResponseKey = message.responseKey;
+      state.ignoreInitialSleep = false;
+    }
+    const sleepMinutes = isGeminiUrl(url) && message.latestResponseIsSubstantive !== false
+      ? requestedSleepMinutes(message.latestResponseText) : null;
+    if (sleepMinutes && message.responseKey && message.responseKey !== state.lastResponseKey
+        && message.responseKey !== state.sleepResponseKey && message.composerEmpty !== false
+        && !SENDING_PHASES.has(state.phase)
+        && (state.phase !== "waiting-for-terminal-review"
+          || sameSubmittedPrompt(message.latestUserText, state.terminalReviewPrompt))) {
+      state.sleepResumePhase = state.phase;
+      state.sleepResponseKey = message.responseKey;
+      state.wakeAt = Date.now() + sleepMinutes * 60000;
+      state.phase = "sleeping";
+      state.issue = "";
+      await persistRuntime();
+      sendResponse({});
+      return;
     }
 
     const deliveryTimedOut = message.recoveryReason === "message-delivery-timeout";
@@ -2123,6 +2174,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
   await validateTargetTabs();
   for (const tabId of settings.targetTabIds) {
+    const sleeping = states.get(tabId);
+    if (sleeping?.wakeAt && !sleeping.paused && Date.now() >= sleeping.wakeAt) {
+      try { await chrome.tabs.sendMessage(tabId, { type: "wakeMonitor" }, { frameId: 0 }); }
+      catch { await injectTargetTab(tabId); }
+      continue;
+    }
     const lastSeen = lastSeenAt.get(tabId) || 0;
     if (Date.now() - lastSeen < 30000) continue;
     const state = states.get(tabId);
