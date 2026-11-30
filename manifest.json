@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Monitor for ChatGPT and Gemini",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Continues ChatGPT and Gemini tasks with guarded prompts and work tracking.",
   "permissions": ["storage", "scripting", "alarms", "tabs", "power"],
   "host_permissions": [

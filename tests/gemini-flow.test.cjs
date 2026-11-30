@@ -68,7 +68,7 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
   const action = await h.status('first', 'More work remains.');
   assert.equal(action.action, 'sendContinue');
   assert.match(action.prompt, /Finish the agreed experiment/);
-  assert.match(action.prompt, /Remote computer/);
+  assert.doesNotMatch(action.prompt, /Remote computer|120 model calls/);
   assert.match(action.prompt, /Goal contract/);
   const gptAction = await h.status('gpt-first', 'More work remains.', {}, 2);
   assert.match(gptAction.prompt, /Finish the agreed experiment/);
@@ -88,8 +88,7 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
 test('Remote computer waits stay in the active turn and count as work across restart', async () => {
   const h = harness(); await h.start();
   const first = await h.status('initial', 'Work remains.');
-  assert.match(first.prompt, /Remote computer/);
-  assert.match(first.prompt, /sleep within this turn for as long as needed/);
+  assert.doesNotMatch(first.prompt, /Remote computer|120 model calls/);
   assert.doesNotMatch(first.prompt, /480|540|600|sleep cap|per-call timeout/);
   assert.doesNotMatch(first.prompt, /MONITOR_SLEEP_MINUTES/);
   await h.ack();
@@ -220,17 +219,16 @@ test('resuming after a quota reset retries an unsent automated prompt', async ()
   assert.equal(retry.prompt, action.prompt);
 });
 
-test('Gemini repeats full guidance after four short continuations across rounds and restarts', async () => {
+test('Gemini repeats the full Goal after four short continuations across rounds and restarts', async () => {
   const h = harness(); await h.start();
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the agreed experiment.' });
   await h.send({ type: 'saveAgentInstructions', text: '# Style\nKeep language clear.' });
   await h.send({ type: 'historyScanComplete', url: geminiUrl, workedSeconds: 20000 });
   const first = await h.status('initial', 'Work remains.');
-  const footer = first.prompt.slice(first.prompt.indexOf("My Gemini usage"));
   assert.match(first.prompt, /^This is an automated continuation/);
   assert.doesNotMatch(first.prompt, /compaction|harness|Gemini Task guidance|If an external job|Do not create a Gemini scheduled/);
-  assert.ok(first.prompt.indexOf('Global AGENTS.md') < first.prompt.indexOf(footer));
-  assert.ok(first.prompt.endsWith('The monitor continues when your turn ends.'));
+  assert.match(first.prompt, /Global AGENTS.md/);
+  assert.doesNotMatch(first.prompt, /My Gemini usage|Remote computer/);
   await h.ack();
   let previous = first;
   for (let round = 0; round < 2; round++) {
@@ -258,7 +256,8 @@ test('Gemini repeats full guidance after four short continuations across rounds 
   const logs = await h.send({ type: 'getDiagnostics' });
   assert.equal(logs.events.filter(entry => entry.event === 'action-requested').at(-1).promptMode, 'goal-continue');
   await h.send({ type: 'sendCyclePrompt', tabId: 1, url: geminiUrl, kind: 'housekeeping' });
-  assert.ok(h.deliveries.at(-1).message.prompt.endsWith(footer));
+  assert.match(h.deliveries.at(-1).message.prompt, /Housekeeping/);
+  assert.doesNotMatch(h.deliveries.at(-1).message.prompt, /My Gemini usage|Remote computer/);
   await h.send({ type: 'saveContinuePreset', index: 0, text: first.prompt });
   assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.continuePrompt, 'Finish the agreed experiment.');
 });
@@ -278,7 +277,7 @@ test('Gemini refreshes changed instructions immediately and counts only accepted
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Verify the updated goal.' });
   next = await h.status('third', 'Work remains.', { latestUserText: next.prompt });
   assert.match(next.prompt, /Verify the updated goal/);
-  assert.match(next.prompt, /Remote computer/);
+  assert.doesNotMatch(next.prompt, /Remote computer|120 model calls/);
   await h.ack();
   await h.send({ type: 'saveAgentInstructions', text: '# Style\nUse clear language.' });
   next = await h.status('fourth', 'Work remains.', { latestUserText: next.prompt });
@@ -311,14 +310,14 @@ test('old full prompts do not retain obsolete sleep markers or wait caps', async
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the agreed experiment.' });
   const first = await h.status('initial', 'Work remains.');
   await h.ack();
-  const oldPrompt = first.prompt.slice(0, first.prompt.indexOf('My Gemini usage'))
+  const oldPrompt = first.prompt + '\n\n'
     + "The user's Gemini quota is counted per turn.\n\nEnd with MONITOR_SLEEP_MINUTES=N to wait.";
   await h.send({ type: 'saveContinuePreset', index: 0, text: oldPrompt });
   assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.continuePrompt, 'Finish the agreed experiment.');
   const review = await h.status('finished', 'TASK_FINISHED');
   await h.ack('sendTerminalReview');
   const state = h.local.runtime.states[1];
-  state.terminalReviewPrompt = review.prompt.slice(0, review.prompt.indexOf('My Gemini usage'))
+  state.terminalReviewPrompt = review.prompt + '\n\n'
     + 'My Gemini usage is charged per turn.\n\nSleep 480–540 seconds below the 600-second timeout.';
   state.phase = 'sleeping'; state.sleepResumePhase = 'waiting-for-terminal-review';
   state.wakeAt = h.now() + 86400000;
@@ -328,6 +327,5 @@ test('old full prompts do not retain obsolete sleep markers or wait caps', async
   assert.equal(refreshed.action, 'sendTerminalReview');
   assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);
   assert.doesNotMatch(refreshed.prompt, /480|540|600-second/);
-  assert.match(refreshed.prompt, /for as long as needed/);
-  assert.match(refreshed.prompt, /Remote computer/);
+  assert.doesNotMatch(refreshed.prompt, /My Gemini usage|Remote computer/);
 });
