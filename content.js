@@ -1006,7 +1006,7 @@ function normalizedText(text) {
 }
 
 function comparableText(text) {
-  return normalizedText(text).replace(/\s+/g, " ");
+  return normalizedText(text).replace(/(?:^|\n)DEVSPACE_IMAGE_CHANNEL=[a-f0-9-]{36}(?=\s|$)/gi, "").trim().replace(/\s+/g, " ");
 }
 
 function pluginPrefixPattern() {
@@ -1405,7 +1405,7 @@ async function applyModelPreferences(preferences, cyclePrompt) {
 
 async function geminiCanAct(cyclePrompt = false, preferences = null) {
   const current = await sendRuntime({ type: 'isTargetTab', cyclePrompt });
-  return !stopped && current?.target && !current.paused && !isGenerating() && !hasBlockingUi()
+  return !stopped && !globalThis.__agentMonitorImageSending && current?.target && !current.paused && !isGenerating() && !hasBlockingUi()
     && (!preferences || (current.preferredModel === preferences.preferredModel
       && current.enforceModelPreferences === preferences.enforceModelPreferences));
 }
@@ -1701,7 +1701,7 @@ async function recoverConversationLoad() {
 }
 
 async function scan() {
-  if (stopped || scanRunning || manualActionRunning || blockingUiRunning) return;
+  if (stopped || scanRunning || manualActionRunning || blockingUiRunning || globalThis.__agentMonitorImageSending) return;
   const scannedUrl = location.href;
   scanRunning = true;
   try {
@@ -1899,6 +1899,7 @@ function handleRuntimeMessage(message, _sender, sendResponse) {
   if (message.type === 'wakeMonitor') { scheduleScan(0); sendResponse({ ok: true }); return false; }
   const cyclePrompt = message.type === "sendCyclePrompt";
   if (!cyclePrompt && message.type !== "manualSwap") return false;
+  if (globalThis.__agentMonitorImageSending) { sendResponse({ ok: false, reason: "image-in-progress" }); return false; }
   if (cyclePrompt) lastPromptFailureReason = "unknown";
   manualSwap(message.prompt, message.expectedUrl, cyclePrompt)
     .then((ok) => sendResponse({ ok, reason: ok || !cyclePrompt ? undefined : lastPromptFailureReason }))

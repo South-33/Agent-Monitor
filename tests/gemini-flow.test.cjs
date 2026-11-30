@@ -30,7 +30,7 @@ function harness(initialSettings = {}) {
         onRemoved: event() },
       alarms: { create() {}, onAlarm: { addListener(fn) { alarm = fn; } } },
     };
-    vm.runInNewContext(source, { chrome, console, URL, Date: Clock });
+    vm.runInNewContext(source, { chrome, console, URL, Date: Clock, AgentMonitorImages: { handles: m => m.type === "geminiImageAck", handle: (m, s, reply) => reply({ ok: true }) } });
   }
   boot();
   const send = (message, id = 1) => new Promise((resolve, reject) => {
@@ -74,7 +74,7 @@ test('Gemini uses shared prompts, independent models, and no handoff threshold',
   assert.match(gptAction.prompt, /Finish the agreed experiment/);
   assert.doesNotMatch(gptAction.prompt, /My Gemini usage is charged per turn|MONITOR_SLEEP_MINUTES/);
   assert.equal((await h.send({ type: 'manualSwap', tabId: 1 })).ok, false);
-  assert.deepEqual(Array.from(h.injections[0].files), ['gemini.js', 'content.js']);
+  assert.deepEqual(Array.from(h.injections[0].files), ['gemini.js', 'gemini-images.js', 'content.js']);
   h.boot();
   const restarted = (await h.send({ type: 'getSettings', tabId: 1 })).settings;
   assert.equal(restarted.preferredGeminiModel, 'Hydrogen');
@@ -361,4 +361,21 @@ test('old full prompts do not retain obsolete sleep markers or wait caps', async
   assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);
   assert.doesNotMatch(refreshed.prompt, /480|540|600-second/);
   assert.doesNotMatch(refreshed.prompt, /My Gemini usage|Remote computer/);
+});
+
+
+test('native image steering preserves the active Reconsider contract across restart', async () => {
+  const h = harness(); await h.start();
+  const review = await h.status('finished', 'TASK_FINISHED');
+  await h.ack('sendTerminalReview');
+  const channel = '41d80f85-1e93-4f2d-a173-5156ac40a3b0';
+  let previous = review.prompt + '\n\nDEVSPACE_IMAGE_CHANNEL=' + channel;
+  for (let i = 0; i < 2; i++) {
+    const prompt = '@DevSpace Laptop Requested image native-' + i + '. Continue the original task.\n\nDEVSPACE_IMAGE_CHANNEL=' + channel;
+    await h.send({ type: 'geminiImageAck', channel, id: 'native-' + i, delivered: true, prompt, previousUserText: previous });
+    previous = prompt;
+  }
+  h.boot();
+  await h.status('verified', 'RECONSIDER_FINISHED', { latestUserText: previous.replace(/^@DevSpace Laptop /, '') });
+  assert.equal((await h.view()).status, 'finished');
 });

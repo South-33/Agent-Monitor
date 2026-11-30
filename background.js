@@ -1,4 +1,4 @@
-if (typeof importScripts === "function") importScripts("log-files.js");
+if (typeof importScripts === "function") importScripts("log-files.js", "gemini-image-background.js");
 
 const DEFAULT_HANDOFF_MINUTES = 150;
 
@@ -64,7 +64,7 @@ function customContinueText(text) {
 const RECOVERY_CHECK_PROMPT = "Just reply to me: how is everything? Give me a brief, honest, realistic update on the current state and progress.";
 
 function promptWithoutGeminiGuidance(prompt) {
-  const text = String(prompt || "");
+  const text = String(prompt || "").replace(/(?:^|\n)DEVSPACE_IMAGE_CHANNEL=[a-f0-9-]{36}(?=\s|$)/gi, "");
   const legacyFooter = text.search(/\n\n(?:The user's Gemini quota is counted per turn|My Gemini usage is charged per turn)\b/);
   return legacyFooter >= 0 ? text.slice(0, legacyFooter).trimEnd() : text;
 }
@@ -110,15 +110,20 @@ function cycleTaskPrompt(task) {
   return `This is an automated continuation. Use your judgment and pick up this step from where it stands.\n\n${label} contract\n${guidance}\n\nEnd with ${marker}_FINISHED on its own final line when this step is done, including when no worthwhile change is needed. If something prevents useful work on this step, explain why and end with ${marker}_BLOCKED. Use neither marker while work on this step remains. The Goal contract resumes separately.`;
 }
 
-function sameSubmittedPrompt(actual, expected) {
-  const normalize = (text) => String(text || "").trim().replace(/\s+/g, " ");
-  const sent = normalize(expected);
-  const shown = normalize(actual);
-  if (!sent) return false;
-  if (shown === sent) return true;
+function normalizedSubmittedPrompt(text) {
+  const value = String(text || "").replace(/(?:^|\n)DEVSPACE_IMAGE_CHANNEL=[a-f0-9-]{36}(?=\s|$)/gi, "").trim().replace(/\s+/g, " ");
   const custom = String(settings?.pluginName || "").trim().toLowerCase().replace(/[^a-z0-9\s]+/g, "").replace(/\s+/g, "\\s*");
   const pattern = new RegExp(`^@?(?:${[custom, "dev\\s*space", "spacedev"].filter(Boolean).join("|")})(?:\\s+Laptop)?\\s+`, "i");
-  return shown.replace(pattern, "") === sent;
+  return value.replace(pattern, "");
+}
+
+function sameSubmittedPrompt(actual, expected) {
+  const sent = normalizedSubmittedPrompt(expected);
+  let shown = normalizedSubmittedPrompt(actual);
+  for (const state of states.values()) {
+    if (state.imageSteering?.shown === shown) { shown = state.imageSteering.original; break; }
+  }
+  return Boolean(sent && shown === sent);
 }
 
 function handoffPrompt() {
@@ -826,7 +831,7 @@ async function injectTargetTab(tabId, direct = false) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ["gemini.js", "content.js"],
+      files: ["gemini.js", "gemini-images.js", "content.js"],
     });
     return true;
   } catch {
@@ -878,6 +883,23 @@ chrome.runtime.onStartup.addListener(async () => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     await ready;
+
+    if (globalThis.AgentMonitorImages?.handles(message)) {
+      if (message.type === "geminiImageAck" && message.delivered && typeof message.prompt === "string"
+          && typeof message.previousUserText === "string" && message.prompt.length <= 64000
+          && message.previousUserText.length <= 64000 && sender.tab?.url?.startsWith("https://gemini.google.com/")) {
+        const state = states.get(sender.tab.id);
+        const normalize = normalizedSubmittedPrompt;
+        if (state && conversationKey(state.url) === conversationKey(sender.tab.url)) {
+          const original = normalize(message.previousUserText);
+          state.imageSteering = { shown: normalize(message.prompt),
+            original: state.imageSteering?.shown === original ? state.imageSteering.original : original };
+          await persistRuntime();
+        }
+      }
+      globalThis.AgentMonitorImages.handle(message, sender, sendResponse);
+      return;
+    }
 
     // A long-running content-script operation can finish after its tab moves
     // to another chat. Never apply its old URL report to the new conversation.
