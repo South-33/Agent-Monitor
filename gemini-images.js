@@ -29,7 +29,8 @@
     return document.execCommand("insertText", false, value);
   };
   const tagPrompt = () => {
-    if (!globalThis.AgentMonitorGemini?.taskSelected() || (!text() && !attachments().length)) return;
+    if (!globalThis.AgentMonitorGemini?.taskSelected() || (!text() && !attachments().length)
+        || !globalThis.AgentMonitorGemini.connectorSelected(value => /dev\s*space\s*laptop/i.test(value))) return;
     const id = channel();
     if (!text().includes(`DEVSPACE_IMAGE_CHANNEL=${id}`)) append(`\n\nDEVSPACE_IMAGE_CHANNEL=${id}`);
     binding.active = true; binding.blocked = false; save();
@@ -39,7 +40,8 @@
     if (event.target?.closest?.('button[aria-label="Send message"]')) tagPrompt();
   };
   const onKey = event => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && editor()?.contains(event.target)) tagPrompt();
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && editor()?.contains(event.target)
+        && !document.querySelector('[id^="at-mentions-v2-item-"][role="menuitem"]')) tagPrompt();
   };
   const waitFor = async (check, timeout = 6000) => {
     const end = Date.now() + timeout;

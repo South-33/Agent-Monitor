@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const source = fs.readFileSync(path.join(__dirname, '..', 'gemini-images.js'), 'utf8');
 
 function fixture() {
-  let draft = '', attached = false, quota = null, typedDuringPaste = false;
+  let draft = '', attached = false, quota = null, typedDuringPaste = false, mentionMenu = false, connected = true;
   const posted = [], events = new Map(), storage = new Map();
   const attachment = {};
   const button = { disabled: false, getAttribute: () => 'false', click() { posted.push(draft); draft = ''; attached = false; } };
@@ -24,13 +24,14 @@ function fixture() {
     ClipboardEvent: class { constructor(type, options) { this.type = type; Object.assign(this, options); } },
     setTimeout, clearTimeout, console,
     document: {
+      querySelector: () => mentionMenu ? {} : null,
       addEventListener: (name, fn) => events.set(name, fn), removeEventListener() {},
       createRange: () => ({ selectNodeContents() {}, collapse() {} }),
       execCommand(command, _, value) { if (command === 'insertText') draft += value; return true; },
     },
     chrome: { runtime: { async sendMessage() { return { ok: true }; } } },
     AgentMonitorGemini: {
-      editor: () => editor, taskSelected: () => true, quotaEvidence: () => quota,
+      connectorSelected: () => connected, editor: () => editor, taskSelected: () => true, quotaEvidence: () => quota,
       latestUserText: () => posted.at(-1) || 'Continue the original Goal.', async selectConnector() { return true; },
     },
     getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
@@ -39,7 +40,7 @@ function fixture() {
   vm.runInNewContext(source.replace('  void poll();', '  globalThis.imageTest = { channel, tagPrompt, deliver };'), sandbox);
   return { sandbox, posted, events, editor,
     draft(value) { if (arguments.length) draft = value; return draft; },
-    quota(value) { quota = value; }, userTypesDuringPaste() { typedDuringPaste = true; } };
+    quota(value) { quota = value; }, mentionMenu(value) { mentionMenu = value; }, connected(value) { connected = value; }, userTypesDuringPaste() { typedDuringPaste = true; } };
 }
 
 const image = { id: randomUUID(), name: 'sample.png', mimeType: 'image/png', data: 'AA==' };
@@ -71,4 +72,17 @@ test('image handoff does not send drafts, quota-blocked requests or a different 
     assert.equal(h.posted.length, 0, mode);
     if (mode === 'draft' || mode === 'typing') assert.equal(h.draft(), 'Human draft');
   }
+});
+
+test('routing tags leave connector selection and unrelated Task prompts alone', () => {
+  const h = fixture(), key = { key: 'Enter', target: h.editor };
+  h.draft('@DevSpace'); h.mentionMenu(true);
+  h.events.get('keydown')(key);
+  assert.equal(h.draft(), '@DevSpace');
+  h.mentionMenu(false); h.draft('Unrelated task'); h.connected(false);
+  h.events.get('keydown')(key);
+  assert.equal(h.draft(), 'Unrelated task');
+  h.connected(true); h.draft('Continue my DevSpace work');
+  h.events.get('keydown')(key);
+  assert.match(h.draft(), /DEVSPACE_IMAGE_CHANNEL=/);
 });

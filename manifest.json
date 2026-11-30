@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Monitor for ChatGPT and Gemini",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Continues ChatGPT and Gemini tasks, tracks work, and delivers requested local images to Gemini.",
   "permissions": ["storage", "scripting", "alarms", "tabs", "power"],
   "host_permissions": [
