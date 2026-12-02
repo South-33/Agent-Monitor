@@ -2,6 +2,7 @@ const taskStatus = document.querySelector("#taskStatus");
 const statusDetail = document.querySelector("#statusDetail");
 const progress = document.querySelector("#progress");
 const workedText = document.querySelector("#workedText");
+const threadTimeText = document.querySelector("#threadTimeText");
 const retryButton = document.querySelector("#retryButton");
 const monitorButton = document.querySelector("#monitorButton");
 const pauseButton = document.querySelector("#pauseButton");
@@ -104,6 +105,11 @@ function formatMinutes(seconds) {
   return `${Math.floor((Number(seconds) || 0) / 60)}m`;
 }
 
+function formatDuration(seconds) {
+  const minutes = Math.max(0, Math.floor((Number(seconds) || 0) / 60));
+  return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
+}
+
 function formatCountdown(milliseconds) {
   const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
   return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
@@ -164,7 +170,15 @@ function renderStatus(result) {
     renderHandoffProgress(minutes, limit);
   }
   const countdown = thinkingCountdown(result, monitoring, paused);
-  if (result.provider === "gemini") workedText.textContent = `${formatMinutes(result.workedSeconds)} worked`;
+  threadTimeText.hidden = result.provider !== "gemini";
+  if (result.provider === "gemini") {
+    const time = result.threadTime || { workedSeconds: result.workedSeconds || 0, sleepSeconds: 0,
+      trackedSeconds: result.workedSeconds || 0 };
+    const idle = Math.max(0, time.trackedSeconds - time.workedSeconds - time.sleepSeconds);
+    workedText.textContent = `${formatDuration(time.trackedSeconds)} tracked`;
+    threadTimeText.textContent = `${formatDuration(time.workedSeconds)} worked · ${formatDuration(time.sleepSeconds)} sleep`
+      + (idle >= 60 ? ` · ${formatDuration(idle)} idle` : "");
+  }
 
   let label = "Off";
   let detail = "";

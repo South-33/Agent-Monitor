@@ -11,7 +11,7 @@ const persistSource = source.slice(source.indexOf('async function persistSetting
   const state = { phase: 'watching' };
   const settings = { preferredModel: 'GPT-6' };
   const ctx = {
-    settings, states: new Map([[1, state]]), pendingHandoffs: new Map(),
+    settings, states: new Map([[1, state]]), pendingHandoffs: new Map(), geminiThreadTimes: new Map(),
     settingsWrites: Promise.resolve(), runtimeWrites: Promise.resolve(),
     chrome: { storage: { local: { set(payload) {
       const copy = JSON.parse(JSON.stringify(payload));

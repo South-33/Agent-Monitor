@@ -40,7 +40,7 @@ assert.equal(sandbox.thinkingCountdown(result, true, false), "");
 console.log("thinking_timer_ui_ok");
 
 const controls = Object.fromEntries([
-  "workedText", "taskStatus", "statusDetail", "retryButton", "monitorButton",
+  "workedText", "threadTimeText", "taskStatus", "statusDetail", "retryButton", "monitorButton",
   "pauseButton", "swapButton", "logFolderStatus", "chooseLogFolderButton",
 ].map(name => [name, {}]));
 const statusSandbox = {
@@ -78,3 +78,13 @@ statusSandbox.document.activeElement = statusSandbox.threshold;
 statusSandbox.threshold.value = 40;
 statusSandbox.renderStatus({ ...blocked, thresholdMinutes: 25, extendedThinkingLimitMs: 180000 });
 assert.equal(statusSandbox.threshold.value, 40, "status refresh must preserve a timer edit");
+
+vm.runInNewContext(source.slice(source.indexOf('function formatDuration('), source.indexOf('function formatCountdown(')), statusSandbox);
+statusSandbox.renderStatus({ ...blocked, provider: 'gemini', threadTime: {
+  workedSeconds: 6 * 3600 + 12 * 60, sleepSeconds: 3600, trackedSeconds: 8 * 3600,
+} });
+assert.equal(controls.workedText.textContent, '8h 0m tracked');
+assert.equal(controls.threadTimeText.textContent, '6h 12m worked · 1h 0m sleep · 48m idle');
+assert.equal(controls.threadTimeText.hidden, false);
+statusSandbox.renderStatus({ ...blocked, provider: 'chatgpt' });
+assert.equal(controls.threadTimeText.hidden, true);

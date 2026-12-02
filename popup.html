@@ -21,6 +21,8 @@
       .task-status.paused::before, .task-status.blocked::before { background: var(--orange); }
       .task-status.error::before { background: var(--red); }
       .worked { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .thread-time { margin-top: 7px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .thread-time[hidden] { display: none; }
       .status-detail { margin-top: 5px; color: var(--muted); font-size: 12px; }
       .status-detail[hidden] { display: none; }
       .status-detail.error { color: var(--red); }
@@ -72,6 +74,7 @@
   <body>
     <section class="status-card">
       <div class="status-row"><span class="task-status" id="taskStatus">Connecting</span><span class="worked" id="workedText">0m / 150m</span></div>
+      <div class="thread-time" id="threadTimeText" hidden title="Totals for this thread while monitored. Work includes active VM waits. Sleep is an extension wait. Idle is time between turns. Pause and Stop do not count."></div>
       <div class="status-detail" id="statusDetail" hidden></div>
       <input class="progress" id="progress" type="range" min="0" max="150" value="0" aria-label="Handoff progress" title="Drag to set minutes already worked toward handoff" disabled />
       <button class="retry-button" id="retryButton">Retry</button>

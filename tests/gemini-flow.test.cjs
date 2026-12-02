@@ -11,6 +11,79 @@ const event = () => ({ addListener() {} });
 const progress = (fingerprint = 'step-1', turnKey = 'turn-1', safeToReload = true) =>
   ({ fingerprint, turnKey, safeToReload });
 
+test('Gemini thread totals survive refresh, stop/start, and reopening in another tab', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true });
+  h.advance(6 * 3600000); h.boot();
+  assert.equal((await h.view()).threadTime.workedSeconds, 6 * 3600);
+  await h.status('sleep', 'MONITOR_SLEEP_MINUTES=60');
+  h.advance(30 * 60000); h.boot();
+  let time = (await h.view()).threadTime;
+  assert.equal(time.workedSeconds, 6 * 3600);
+  assert.equal(time.sleepSeconds, 30 * 60);
+  h.advance(40 * 60000);
+  time = (await h.view()).threadTime;
+  assert.equal(time.sleepSeconds, 3600, 'time after the sleep deadline is idle');
+  assert.equal(time.trackedSeconds, 7 * 3600 + 10 * 60);
+  await h.send({ type: 'setPaused', paused: true });
+  h.advance(2 * 3600000);
+  assert.equal((await h.view()).threadTime.trackedSeconds, time.trackedSeconds);
+  await h.send({ type: 'setPaused', paused: false });
+  h.advance(10 * 60000);
+  await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
+  h.advance(4 * 3600000); h.boot();
+  time = (await h.view()).threadTime;
+  assert.equal(time.trackedSeconds, 7 * 3600 + 20 * 60, 'Stop excludes subsequent wall time');
+  await h.start();
+  assert.equal((await h.status('old', 'MONITOR_SLEEP_MINUTES=60')).action, 'sendContinue');
+  await h.ack();
+  await h.status('', '', { isGenerating: true });
+  h.advance(10 * 60000);
+  await h.close(1);
+  h.advance(3600000);
+  h.urls.set(3, 'https://gemini.google.com/u/0/app/task-one?pageId=other');
+  await h.start(3);
+  time = (await h.view(3)).threadTime;
+  assert.equal(time.workedSeconds, 6 * 3600 + 10 * 60);
+  assert.equal(time.sleepSeconds, 3600);
+  assert.equal(time.trackedSeconds, 7 * 3600 + 30 * 60);
+  h.urls.set(4, 'https://gemini.google.com/u/0/app/different-task');
+  await h.start(4);
+  assert.equal((await h.view(4)).threadTime.trackedSeconds, 0, 'other threads have independent totals');
+});
+
+test('duplicate Gemini tabs count each interval once and browser downtime is excluded', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true });
+  h.advance(60000);
+  h.urls.set(3, geminiUrl); await h.start(3);
+  await h.status('', '', { isGenerating: true }, 3);
+  h.advance(60000);
+  await h.status('', '', { isGenerating: true });
+  assert.equal((await h.view()).threadTime.trackedSeconds, 120);
+  await h.close(3); // Closing a non-owner must not stop the shared clock.
+  h.advance(60000);
+  await h.status('', '', { isGenerating: true });
+  assert.equal((await h.view()).threadTime.workedSeconds, 180);
+  h.advance(8 * 3600000); h.boot(); await h.startup();
+  assert.equal((await h.view()).threadTime.trackedSeconds, 180);
+  await h.status('', '', { isGenerating: true });
+  h.advance(60000);
+  assert.equal((await h.view()).threadTime.workedSeconds, 240);
+});
+
+test('upgrading preserves earlier measured work without inventing sleep history', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true });
+  h.advance(60000);
+  delete h.local.runtime.geminiThreadTimes; // Runtime from before per-thread totals.
+  h.boot();
+  const time = (await h.view()).threadTime;
+  assert.equal(time.workedSeconds, 60);
+  assert.equal(time.trackedSeconds, 60);
+  assert.equal(time.sleepSeconds, 0);
+});
+
 test('quiet Gemini turns refresh once, preserve long VM waits, and survive worker restarts', async () => {
   const h = harness(); await h.start();
   const running = p => h.status('', '', { isGenerating: true, geminiProgress: p });
@@ -69,10 +142,11 @@ function harness(initialSettings = {}) {
   let now = 1800000000000;
   const Clock = class extends Date { static now() { return now; } };
   const deliveries = [], injections = [];
-  let listener, alarm;
+  const urls = new Map([[1, geminiUrl], [2, gptUrl]]);
+  let listener, alarm, onRemoved, onStartup;
   function boot() {
     const chrome = {
-      runtime: { onInstalled: event(), onStartup: event(), onMessage: { addListener(fn) { listener = fn; } } },
+      runtime: { onInstalled: event(), onStartup: { addListener(fn) { onStartup = fn; } }, onMessage: { addListener(fn) { listener = fn; } } },
       storage: {
         local: { async get(key) { return { [key]: structuredClone(local[key]) }; },
           async set(value) { Object.assign(local, structuredClone(value)); } },
@@ -80,9 +154,9 @@ function harness(initialSettings = {}) {
           async set(value) { Object.assign(session, structuredClone(value)); } },
       },
       scripting: { async executeScript(value) { injections.push(value); } },
-      tabs: { async get(id) { return { id, url: id === 1 ? geminiUrl : gptUrl }; },
+      tabs: { async get(id) { return { id, url: urls.get(id) }; },
         async sendMessage(id, message) { deliveries.push({ id, message }); return { ok: true }; },
-        onRemoved: event() },
+        onRemoved: { addListener(fn) { onRemoved = fn; } } },
       alarms: { create() {}, onAlarm: { addListener(fn) { alarm = fn; } } },
     };
     vm.runInNewContext(source, { chrome, console, URL, Date: Clock, AgentMonitorImages: { handles: m => m.type === "geminiImageAck", handle: (m, s, reply) => reply({ ok: true }) } });
@@ -90,21 +164,22 @@ function harness(initialSettings = {}) {
   boot();
   const send = (message, id = 1) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Timeout: ${message.type}`)), 1500);
-    listener(message, { tab: { id, url: id === 1 ? geminiUrl : gptUrl } }, result => {
+    listener(message, { tab: { id, url: urls.get(id) } }, result => {
       clearTimeout(timer); resolve(result);
     });
   });
   return {
-    send, local, deliveries, injections, boot,
+    send, local, deliveries, injections, boot, urls,
+    close: id => onRemoved(id), startup: () => onStartup(),
     advance(ms) { now += ms; },
     now: () => now,
     alarm: () => alarm({ name: 'monitor-recovery' }),
-    start: (id = 1) => send({ type: 'setMonitoring', enabled: true, tabId: id, url: id === 1 ? geminiUrl : gptUrl }, id),
-    status: (key, text, extra = {}, id = 1) => send({ type: 'status', url: id === 1 ? geminiUrl : gptUrl,
+    start: (id = 1) => send({ type: 'setMonitoring', enabled: true, tabId: id, url: urls.get(id) }, id),
+    status: (key, text, extra = {}, id = 1) => send({ type: 'status', url: urls.get(id),
       isGenerating: false, responseKey: key, latestResponseText: text,
       latestResponseIsSubstantive: true, composerEmpty: true, ...extra }, id),
     ack: (action = 'sendContinue') => send({ type: 'commandResult', action, ok: true, url: geminiUrl }),
-    view: () => send({ type: 'getMonitorStatus', tabId: 1, url: geminiUrl }),
+    view: (id = 1) => send({ type: 'getMonitorStatus', tabId: id, url: urls.get(id) }, id),
   };
 }
 

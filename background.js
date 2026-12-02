@@ -142,6 +142,7 @@ const HANDOFF_RELAY =
   "Another agent worked on this task and left the handoff below. Use it to build on that work and avoid duplication. Preserve the original user's goal and constraints, verify the current state as needed, and complete meaningful remaining work using your own judgment. Do not merely summarize the handoff or invent new goals to prolong the task.";
 
 const states = new Map();
+const geminiThreadTimes = new Map();
 const lastSeenAt = new Map();
 const lastDiagnosticHeartbeatAt = new Map();
 const lastRecoveryAttemptAt = new Map();
@@ -363,6 +364,9 @@ async function initialize() {
   }
 
   const runtime = savedRuntime.runtime || {};
+  for (const [key, time] of Object.entries(runtime.geminiThreadTimes || {})) {
+    geminiThreadTimes.set(key, time);
+  }
   for (const [tabId, state] of Object.entries(runtime.states || {})) {
     const id = Number(tabId);
     state.tabId = id;
@@ -377,6 +381,9 @@ async function initialize() {
       state.activeStartedAt = null;
     }
     states.set(id, state);
+    if (targetMatches(id) && isGeminiUrl(state.url) && !geminiThreadTimes.has(geminiThreadKey(state.url))) {
+      updateGeminiThreadTime(state);
+    }
   }
   for (const [tabId, handoff] of Object.entries(runtime.pendingHandoffs || {})) {
     pendingHandoffs.set(Number(tabId), handoff);
@@ -401,6 +408,7 @@ async function persistRuntime() {
   runtimeWrites = runtimeWrites.catch(() => {}).then(() => chrome.storage.local.set({
     runtime: {
       states: Object.fromEntries(states),
+      geminiThreadTimes: Object.fromEntries(geminiThreadTimes),
       pendingHandoffs: Object.fromEntries(pendingHandoffs),
     },
   }));
@@ -497,6 +505,52 @@ function trackedWork(state, now = Date.now()) {
   return (Number(state.trackedSeconds) || 0) + active;
 }
 
+function advanceGeminiThreadTime(time, now = Date.now()) {
+  const elapsed = Math.max(0, now - time.updatedAt) / 1000;
+  if (time.mode) {
+    time.trackedSeconds += elapsed;
+    if (time.mode === "worked") time.workedSeconds += elapsed;
+    if (time.mode === "sleep") {
+      time.sleepSeconds += Math.max(0, Math.min(now, time.wakeAt) - time.updatedAt) / 1000;
+    }
+  }
+  time.updatedAt = now;
+  return time;
+}
+
+function geminiThreadKey(url) {
+  return conversationKey(url).replace(/^gemini\.google\.com\/u\/\d+\//, "gemini.google.com/");
+}
+
+function updateGeminiThreadTime(state, mode) {
+  if (!state || !isGeminiUrl(state.url) || !isConversationUrl(state.url)) return;
+  const key = geminiThreadKey(state.url);
+  let time = geminiThreadTimes.get(key);
+  if (!time) {
+    // Preserve work already measured by older extension versions. Earlier idle
+    // and sleep durations were not recorded, so do not invent those totals.
+    const workedSeconds = workedTotal(state);
+    time = { workedSeconds, sleepSeconds: 0, trackedSeconds: workedSeconds, updatedAt: Date.now(), mode: null };
+    geminiThreadTimes.set(key, time);
+  }
+  // Several monitored tabs can show one thread; count wall time only once.
+  if (mode === null && time.tabId !== state.tabId) return;
+  advanceGeminiThreadTime(time);
+  time.mode = mode !== undefined ? mode : state.paused ? null
+    : state.activeStartedAt ? "worked" : state.wakeAt > Date.now() ? "sleep" : "idle";
+  time.tabId = state.tabId;
+  time.wakeAt = state.wakeAt || 0;
+}
+
+function geminiThreadTime(url) {
+  if (!isGeminiUrl(url)) return null;
+  const time = geminiThreadTimes.get(geminiThreadKey(url));
+  if (!time) return { workedSeconds: 0, sleepSeconds: 0, trackedSeconds: 0 };
+  const snapshot = advanceGeminiThreadTime({ ...time });
+  return { workedSeconds: snapshot.workedSeconds, sleepSeconds: snapshot.sleepSeconds,
+    trackedSeconds: snapshot.trackedSeconds };
+}
+
 async function geminiRefreshAction(state, message) {
   if (!isGeminiUrl(state.url)) return null;
   const progress = message.geminiProgress;
@@ -572,6 +626,7 @@ function getState(tabId, url) {
     && !currentKey.includes("/c/"),
   );
   if (!state || (currentKey !== nextKey && !pendingHandoffs.has(tabId) && !enteringDeliveredConversation)) {
+    updateGeminiThreadTime(state, null);
     state = newState(url, state, tabId);
     states.set(tabId, state);
   } else if (url) {
@@ -854,6 +909,7 @@ function targetMatches(tabId) {
 }
 
 function removeMonitoringTab(tabId) {
+  updateGeminiThreadTime(states.get(tabId), null);
   settings.targetTabIds = settings.targetTabIds.filter((id) => id !== tabId);
   states.delete(tabId);
   lastSeenAt.delete(tabId);
@@ -918,6 +974,13 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onStartup.addListener(async () => {
   await ready;
+  // Browser downtime is not observed work or sleep. Worker suspension alone
+  // does not fire onStartup, so normal refreshes retain their running clock.
+  for (const time of geminiThreadTimes.values()) {
+    time.mode = null;
+    time.updatedAt = Date.now();
+  }
+  await persistRuntime();
   ensureRecoveryAlarm();
   await validateTargetTabs();
   syncKeepAwake();
@@ -1100,6 +1163,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         if (!settings.targetTabIds.includes(tabId)) settings.targetTabIds.push(tabId);
         states.set(tabId, state);
+        updateGeminiThreadTime(state);
         await Promise.all([persistSettings(), persistRuntime()]);
         void recordDiagnostic("monitoring-changed", { tabId, reason: "started" });
         syncKeepAwake();
@@ -1163,6 +1227,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const saved = states.get(tabId);
       const progressState = saved?.conversationKey === conversationKey(message.url) ? saved : null;
       const lastSeen = isCurrentTab ? lastSeenAt.get(tabId) || 0 : 0;
+      const threadTime = geminiThreadTime(message.url);
       const stale = isCurrentTab && Date.now() - lastSeen >= 15000;
       const recoveryProtected = SENDING_PHASES.has(state?.phase)
         && !transientActionTimedOut(state);
@@ -1181,7 +1246,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         isGenerating: Boolean(isCurrentTab && state?.activeStartedAt),
         extendedThinkingStartedAt: isCurrentTab ? state?.extendedThinkingStartedAt || null : null,
         extendedThinkingLimitMs: thinkingMinutes * 60 * 1000,
-        workedSeconds: workedTotal(state),
+        workedSeconds: threadTime?.workedSeconds ?? workedTotal(state),
+        threadTime,
         handoffSeconds: handoffProgress(progressState),
         thresholdMinutes,
         issue: state?.issue || "",
@@ -1229,6 +1295,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (SENDING_PHASES.has(state.phase)) state.retryAt = Date.now();
       }
       state.pauseReason = paused ? message.reason || "paused" : null;
+      updateGeminiThreadTime(state);
       if (paused && message.reason === "conversation-limit") {
         state.issue = "ChatGPT reached this conversation's length limit. Start a new chat to continue.";
         state.retryAt = null;
@@ -1314,6 +1381,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           state.phase = "sending-continue";
           state.wakeAt = null;
           state.sleepResumePhase = null;
+          updateGeminiThreadTime(state);
           state.cycleTask = message.kind;
           state.goalTurnPending = false;
           state.pendingInstructionRefreshAt = null;
@@ -1804,6 +1872,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     const state = getState(tabId, url);
+    if (isGeminiUrl(url)) {
+      updateGeminiThreadTime(state, state.paused ? null : message.isGenerating ? "worked"
+        : state.wakeAt > Date.now() ? "sleep" : "idle");
+      await persistRuntime();
+    }
     if (state.paused) {
       if (state.activeStartedAt) {
         state.trackedSeconds = (Number(state.trackedSeconds) || 0)
@@ -1907,6 +1980,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       state.sleepResponseKey = message.responseKey;
       state.wakeAt = Date.now() + sleepMinutes * 60000;
       state.phase = "sleeping";
+      updateGeminiThreadTime(state, "sleep");
       state.issue = "";
       await persistRuntime();
       sendResponse({});
@@ -1984,6 +2058,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.composerEmpty === false) { sendResponse({}); return; }
       if (state.recoveryCheckPrompt && !deliveryTimedOut) {
         state.paused = true;
+        updateGeminiThreadTime(state);
         state.phase = "paused";
         state.issue = "Could not read the check-in reply. Check ChatGPT, then Resume.";
         state.recoveryCheckPrompt = "";
@@ -2052,6 +2127,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await persistRuntime();
       } else if (Date.now() - state.terminalReviewIdleSince >= 30000) {
         state.paused = true;
+        updateGeminiThreadTime(state);
         state.phase = "paused";
         state.resumeContinuePending = true;
         state.issue = "Could not verify the final review reply. Resume to retry Reconsider.";
@@ -2103,6 +2179,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       state.lastResponseKey = message.responseKey || state.lastResponseKey;
       state.taskStatus = terminal;
       state.paused = true;
+      updateGeminiThreadTime(state);
       state.resumeContinuePending = false;
       state.resumePhase = null;
       state.retryAt = null;
