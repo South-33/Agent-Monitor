@@ -156,6 +156,7 @@ const DIAGNOSTIC_EVENTS = new Set([
   "monitoring-changed",
   "pause-changed",
   "quota-limit",
+  "gemini-page-refresh",
   "watchdog-detected",
   "watchdog-reset",
   "watchdog-timeout",
@@ -494,6 +495,49 @@ function trackedWork(state, now = Date.now()) {
     ? Math.max(0, (now - state.activeStartedAt) / 1000)
     : 0;
   return (Number(state.trackedSeconds) || 0) + active;
+}
+
+async function geminiRefreshAction(state, message) {
+  if (!isGeminiUrl(state.url)) return null;
+  const progress = message.geminiProgress;
+  const now = Date.now();
+  let watch = state.geminiProgress;
+  if (watch?.awaitingReload) {
+    if (!progress?.turnKey || !progress.fingerprint) return {};
+    watch.awaitingReload = false;
+    watch.settleUntil = now + 15000;
+    await persistRuntime();
+  }
+  if (!progress?.turnKey || !progress.fingerprint) {
+    return now < (watch?.settleUntil || 0) ? {} : null;
+  }
+  let changed = false;
+  if (!watch || watch.turnKey !== progress.turnKey) {
+    watch = state.geminiProgress = {
+      turnKey: progress.turnKey, fingerprint: progress.fingerprint, changedAt: now,
+    };
+    changed = true;
+  }
+  if (watch.fingerprint !== progress.fingerprint) {
+    watch.fingerprint = progress.fingerprint;
+    watch.changedAt = now;
+    changed = true;
+  }
+  // A refresh resynchronizes the UI; it must never stop the backend task.
+  // One attempt per user turn prevents reload loops during legitimate waits.
+  if (message.isGenerating && progress.safeToReload === true && !state.wakeAt
+      && !SENDING_PHASES.has(state.phase) && !watch.refreshedAt
+      && now - watch.changedAt >= 15 * 60 * 1000) {
+    watch.refreshedAt = now;
+    watch.awaitingReload = true;
+    void recordDiagnostic("gemini-page-refresh", { tabId: state.tabId });
+    await persistRuntime();
+    return { action: "refreshGemini", turnKey: watch.turnKey, fingerprint: watch.fingerprint };
+  }
+  if (changed) await persistRuntime();
+  // Let the refreshed page load its real running/completed state before acting.
+  if (!message.isGenerating && now < (watch.settleUntil || 0)) return {};
+  return null;
 }
 
 function workedTotal(state, now = Date.now()) {
@@ -1769,6 +1813,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (state.phase !== "paused") state.phase = "paused";
       await persistRuntime();
       sendResponse({});
+      return;
+    }
+    const refreshAction = await geminiRefreshAction(state, message);
+    if (refreshAction) {
+      sendResponse(refreshAction);
       return;
     }
     {

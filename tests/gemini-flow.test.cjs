@@ -8,6 +8,61 @@ const geminiUrl = 'https://gemini.google.com/u/2/app/task-one?pli=1&pageId=none'
 const gptUrl = 'https://chatgpt.com/c/task-two';
 const event = () => ({ addListener() {} });
 
+const progress = (fingerprint = 'step-1', turnKey = 'turn-1', safeToReload = true) =>
+  ({ fingerprint, turnKey, safeToReload });
+
+test('quiet Gemini turns refresh once, preserve long VM waits, and survive worker restarts', async () => {
+  const h = harness(); await h.start();
+  const running = p => h.status('', '', { isGenerating: true, geminiProgress: p });
+  await running(progress());
+  h.advance(580000);
+  assert.equal((await running(progress())).action, undefined, 'a VM wait must stay in the turn');
+  await running(progress('step-2'));
+  h.advance(899999);
+  assert.equal((await running(progress('step-2'))).action, undefined, 'real progress resets the quiet window');
+  h.boot(); h.advance(1);
+  const action = await running(progress('step-2'));
+  assert.equal(action.action, 'refreshGemini');
+  assert.equal(action.turnKey, 'turn-1');
+  h.boot();
+  assert.equal((await running(progress('step-2'))).action, undefined, 'a busy task after refresh is left alone');
+  await running(progress('step-3'));
+  h.advance(3600000);
+  assert.equal((await running(progress('step-3'))).action, undefined, 'no second refresh in the same turn');
+  await running(progress('step-1', 'turn-2'));
+  h.advance(900000);
+  assert.equal((await running(progress('step-1', 'turn-2'))).action, 'refreshGemini');
+});
+
+test('a refreshed Gemini page must settle before normal completion handling', async () => {
+  const h = harness(); await h.start();
+  await h.status('', '', { isGenerating: true, geminiProgress: progress() });
+  h.advance(900000);
+  assert.equal((await h.status('', '', { isGenerating: true, geminiProgress: progress() })).action, 'refreshGemini');
+  h.boot(); h.advance(60000); // Slow page load is not a completed response.
+  assert.equal((await h.status('old', 'Old response.')).action, undefined);
+  const done = () => h.status('finished', 'More work remains.', { geminiProgress: progress('answer') });
+  assert.equal((await done()).action, undefined);
+  h.advance(14999);
+  assert.equal((await done()).action, undefined);
+  h.advance(1);
+  assert.equal((await done()).action, 'sendContinue');
+});
+
+test('Gemini recovery respects drafts, Pause, stopped monitoring, and provider boundaries', async () => {
+  const h = harness(); await h.start(); await h.start(2);
+  const running = safe => h.status('', '', { isGenerating: true, geminiProgress: progress('step-1', 'turn-1', safe) });
+  await running(true); h.advance(900000);
+  assert.equal((await running(false)).action, undefined);
+  await h.send({ type: 'setPaused', paused: true, url: geminiUrl });
+  assert.equal((await running(true)).action, undefined);
+  await h.status('', '', { isGenerating: true, geminiProgress: progress() }, 2);
+  h.advance(900000);
+  assert.equal((await h.status('', '', { isGenerating: true, geminiProgress: progress() }, 2)).action, undefined);
+  await h.send({ type: 'setMonitoring', enabled: false, tabId: 1 });
+  assert.equal((await running(true)).action, undefined);
+});
+
 function harness(initialSettings = {}) {
   const local = { settings: initialSettings };
   const session = {};

@@ -1592,6 +1592,21 @@ async function openNewChat() {
 
 async function handleAction(result) {
   if (hasBlockingUi()) return;
+  if (result.action === "refreshGemini") {
+    const expectedUrl = location.href;
+    const role = await sendRuntime({ type: "isTargetTab", url: expectedUrl });
+    const adapter = globalThis.AgentMonitorGemini;
+    const progress = adapter?.progress();
+    if (!stopped && role?.target && !role.paused && sameConversation(expectedUrl)
+        && !manualActionRunning && !globalThis.__agentMonitorImageSending
+        && !hasBlockingUi() && isGenerating() && adapter.taskSelected()
+        && visible(findComposer()) && !composerText(findComposer())
+        && !adapter.hasAttachment() && !adapter.quotaEvidence()
+        && progress?.turnKey === result.turnKey && progress.fingerprint === result.fingerprint) {
+      location.reload();
+    }
+    return;
+  }
   if (["sendHandoff", "sendContinue", "sendTerminalReview"].includes(result.action)) {
     const ok = await sendPrompt(result.prompt);
     await sendRuntime({
@@ -1835,6 +1850,12 @@ async function scan() {
       type: "status",
       url: location.href,
       isGenerating: generating,
+      geminiProgress: globalThis.AgentMonitorGemini ? {
+        ...globalThis.AgentMonitorGemini.progress(),
+        safeToReload: visible(findComposer()) && !composerText(findComposer())
+          && !globalThis.AgentMonitorGemini.hasAttachment()
+          && !globalThis.AgentMonitorGemini.quotaEvidence(),
+      } : undefined,
       workedSeconds: workedSeconds(generationEnded),
       responseKey,
       recoveryKey,

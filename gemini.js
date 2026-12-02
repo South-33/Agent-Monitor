@@ -80,6 +80,22 @@
       return [...(latestTurn()?.querySelectorAll('user-query .query-text-line') || [])]
         .map(node => node.textContent || "").join("\n").trim();
     },
+    progress() {
+      const turn = latestTurn();
+      if (!turn?.id || !turn.querySelector('model-response')) return null;
+      // Read actual steps and answer text, excluding spinners and elapsed timers.
+      const parts = [...turn.querySelectorAll('.step-text, message-content .markdown')]
+        .map(node => (node.textContent || '').replace(/\s+/g, ' ').trim());
+      const hash = text => {
+        let value = 2166136261;
+        for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 16777619);
+        return (value >>> 0).toString(36);
+      };
+      return {
+        turnKey: `${turn.id}:${hash(this.latestUserText())}`,
+        fingerprint: `${parts.length}:${hash(parts.join('\n'))}`,
+      };
+    },
     incompleteTurnKey() {
       const turn = latestTurn();
       return turn?.querySelector('user-query') && turn.querySelector('model-response')

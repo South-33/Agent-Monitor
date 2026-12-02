@@ -6,6 +6,60 @@ const { test } = require('node:test');
 const content = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
 const adapter = fs.readFileSync(path.join(__dirname, '..', 'gemini.js'), 'utf8');
 
+test('Gemini progress tracks repeated tool steps and answer changes in the latest turn only', () => {
+  let steps = ['DevSpace Laptop'], answer = '', user = 'Work on this goal';
+  const turn = {
+    id: 'turn-id', querySelector: () => ({}),
+    querySelectorAll(selector) {
+      if (selector === 'user-query .query-text-line') return [{ textContent: user }];
+      assert.equal(selector, '.step-text, message-content .markdown');
+      return [...steps, answer].map(textContent => ({ textContent }));
+    },
+  };
+  const ctx = { location: { hostname: 'gemini.google.com' }, document: {
+    querySelectorAll(selector) { assert.equal(selector, '.conversation-container'); return [{ id: 'old' }, turn]; },
+  } };
+  vm.runInNewContext(adapter, ctx);
+  const first = ctx.AgentMonitorGemini.progress();
+  assert.equal(ctx.AgentMonitorGemini.progress().fingerprint, first.fingerprint);
+  steps.push('DevSpace Laptop');
+  const second = ctx.AgentMonitorGemini.progress();
+  assert.notEqual(second.fingerprint, first.fingerprint, 'another identical tool call is progress');
+  assert.equal(second.turnKey, first.turnKey);
+  answer = 'A streamed answer';
+  assert.notEqual(ctx.AgentMonitorGemini.progress().fingerprint, second.fingerprint);
+  user = 'A new task';
+  assert.notEqual(ctx.AgentMonitorGemini.progress().turnKey, first.turnKey);
+});
+
+test('Gemini refresh rechecks ownership, progress, drafts, and active image delivery before reloading', async () => {
+  let reloads = 0, draft = '', attachment = false, quota = null, generating = true;
+  let role = { target: true, paused: false }, fingerprint = 'step-1';
+  const ctx = {
+    stopped: false, manualActionRunning: false,
+    location: { href: 'https://gemini.google.com/u/2/app/task', reload() { reloads++; } },
+    sendRuntime: async () => role, sameConversation: () => true,
+    hasBlockingUi: () => false, isGenerating: () => generating,
+    findComposer: () => ({}), visible: () => true, composerText: () => draft,
+    AgentMonitorGemini: {
+      progress: () => ({ turnKey: 'turn-1', fingerprint }), taskSelected: () => true,
+      hasAttachment: () => attachment, quotaEvidence: () => quota,
+    },
+  };
+  vm.runInNewContext(content.slice(content.indexOf('async function handleAction('), content.indexOf('async function deliverPendingHandoff(')), ctx);
+  const check = () => ctx.handleAction({ action: 'refreshGemini', turnKey: 'turn-1', fingerprint: 'step-1' });
+  draft = 'My draft'; await check(); draft = '';
+  attachment = true; await check(); attachment = false;
+  quota = {}; await check(); quota = null;
+  role = { target: true, paused: true }; await check();
+  role = { target: false }; await check(); role = { target: true };
+  ctx.__agentMonitorImageSending = true; await check(); ctx.__agentMonitorImageSending = false;
+  fingerprint = 'step-2'; await check(); fingerprint = 'step-1';
+  generating = false; await check(); generating = true;
+  assert.equal(reloads, 0);
+  await check(); assert.equal(reloads, 1);
+});
+
 test('every Gemini continuation requires a fresh composer connector and preserves human drafts', async () => {
   let draft = '', chip = false, mentions = 0, sends = 0;
   const location = { href: 'https://gemini.google.com/u/2/app/test' };
