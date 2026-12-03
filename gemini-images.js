@@ -5,6 +5,8 @@
   const storeKey = "devspace-image-channel-v1";
   let binding;
   try { binding = JSON.parse(sessionStorage.getItem(storeKey)); } catch {}
+  if (binding) binding.ready = false;
+  let resolving;
   const save = () => { try { sessionStorage.setItem(storeKey, JSON.stringify(binding)); } catch {} };
   const editor = () => globalThis.AgentMonitorGemini?.editor();
   const scope = () => editor()?.closest("input-container");
@@ -14,11 +16,32 @@
   const channel = () => {
     const path = location.pathname;
     if (!binding || (binding.path !== path && !/\/app\/?$/.test(binding.path))) {
-      binding = { path, channel: crypto.randomUUID(), active: false };
+      const previous = !binding && globalThis.AgentMonitorGemini?.latestUserText?.()
+        ?.match(/(?:^|\n)DEVSPACE_IMAGE_CHANNEL=([a-f0-9-]{36})(?:\s|$)/i)?.[1];
+      binding = { path, channel: previous || crypto.randomUUID(), active: Boolean(previous), ready: false };
     }
+    if (binding.path !== path) binding.ready = false;
     binding.path = path;
     save();
     return binding.channel;
+  };
+  const resolveChannel = async () => {
+    channel();
+    if (binding.ready) return true;
+    const path = binding.path;
+    if (resolving?.path === path) return resolving.promise;
+    const promise = (async () => {
+      const result = await send({ type: "geminiImageChannel", path, channel: binding.channel });
+      if (stopped || location.pathname !== path || binding.path !== path || !result?.ok
+          || !/^[a-f0-9-]{36}$/i.test(result.channel || "")) return false;
+      binding.channel = result.channel;
+      if (result.known) binding.active = true;
+      binding.ready = true;
+      save();
+      return true;
+    })().catch(() => false);
+    resolving = { path, promise };
+    try { return await promise; } finally { if (resolving?.promise === promise) resolving = null; }
   };
   const append = value => {
     const target = editor();
@@ -35,13 +58,28 @@
     if (!text().includes(`DEVSPACE_IMAGE_CHANNEL=${id}`)) append(`\n\nDEVSPACE_IMAGE_CHANNEL=${id}`);
     binding.active = true; binding.blocked = false; save();
   };
+  const prepareSend = event => {
+    if (!globalThis.AgentMonitorGemini?.taskSelected() || (!text() && !attachments().length)
+        || !globalThis.AgentMonitorGemini.connectorSelected(value => /dev\s*space\s*laptop/i.test(value))) return;
+    channel();
+    if (binding.ready) { tagPrompt(); return; }
+    // Hold the initial send until the worker resolves the saved channel, then
+    // replay through the normal button without changing a human draft.
+    event.preventDefault(); event.stopImmediatePropagation();
+    const path = location.pathname, draft = text(), composer = editor();
+    void resolveChannel().then(ok => {
+      if (!ok || stopped || location.pathname !== path || editor() !== composer || text() !== draft) return;
+      const button = scope()?.querySelector('button[aria-label="Send message"]');
+      if (ready(button)) button.click();
+    });
+  };
   const onClick = event => {
     if (event.target?.closest?.('button[aria-label="Stop response"]')) { channel(); binding.blocked = true; save(); }
-    if (event.target?.closest?.('button[aria-label="Send message"]')) tagPrompt();
+    if (event.target?.closest?.('button[aria-label="Send message"]')) prepareSend(event);
   };
   const onKey = event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && editor()?.contains(event.target)
-        && !document.querySelector('[id^="at-mentions-v2-item-"][role="menuitem"]')) tagPrompt();
+        && !document.querySelector('[id^="at-mentions-v2-item-"][role="menuitem"]')) prepareSend(event);
   };
   const waitFor = async (check, timeout = 6000) => {
     const end = Date.now() + timeout;
@@ -91,6 +129,8 @@
   }
   async function poll() {
     try {
+      if (!editor() || !globalThis.AgentMonitorGemini?.taskSelected()) return;
+      if (!await resolveChannel()) { retryDelay = 15000; return; }
       const id = channel();
       if (!binding.active || binding.blocked || sending || !editor() || !globalThis.AgentMonitorGemini?.taskSelected()) return;
       const result = await send({ type: "geminiImagePoll", channel: id });
