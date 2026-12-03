@@ -18,6 +18,9 @@
   };
   const taskSelected = () => {
     if (document.querySelector('remy-plan-pill')) return true;
+    // Existing Tasks can omit the composer toggle and temporarily unmount the
+    // plan pill. Their rendered Task status remains part of the response.
+    if (document.querySelector('model-response remy-goal-status-footer [data-test-id="status-container"]')) return true;
     return [...document.querySelectorAll('button[aria-pressed], [role="checkbox"], input[type="checkbox"]')].some(element =>
       (element.getAttribute("aria-label") || element.textContent || "").trim() === "Task"
       && (element.getAttribute("aria-pressed") === "true" || element.getAttribute("aria-checked") === "true" || element.checked));
@@ -60,6 +63,8 @@
     taskSelected,
     async ensureTask({ waitFor, canAct }) {
       if (taskSelected()) return true;
+      // A reloaded thread may still be mounting its Task controls.
+      if (await waitFor(taskSelected, 4000)) return true;
       const toggle = [...document.querySelectorAll('button[aria-pressed], [role="checkbox"], input[type="checkbox"]')].find(element =>
         ready(element) && (element.getAttribute("aria-label") || element.textContent || "").trim() === "Task");
       if (!toggle || !await canAct()) return false;

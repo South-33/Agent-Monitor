@@ -1739,9 +1739,13 @@ async function scan() {
       }
     }
     if (globalThis.AgentMonitorGemini && !globalThis.AgentMonitorGemini.taskSelected()) {
+      // Missing controls during hydration are not evidence of regular Chat.
+      // Do not interrupt a running reply or pause before the composer loads.
+      if (isGenerating() || !visible(findComposer())) return;
       const expectedUrl = location.href;
       const canAct = async () => sameConversation(expectedUrl) && await geminiCanAct();
       if (!await globalThis.AgentMonitorGemini.ensureTask({ waitFor, canAct })) {
+        if (!sameConversation(expectedUrl) || isGenerating() || !visible(findComposer())) return;
         await sendRuntime({ type: 'setPaused', paused: true, reason: 'task-mode-required', url: scannedUrl });
         return;
       }

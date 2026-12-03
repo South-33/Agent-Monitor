@@ -129,6 +129,60 @@ test('Task selection reads Gemini buttons with aria-pressed and never treats Cha
   assert.equal(ctx.AgentMonitorGemini.taskSelected(), true);
 });
 
+test('existing Tasks are recognized by their rendered status footer without a pill or toggle', async () => {
+  let status = {};
+  const ctx = { location: { hostname: 'gemini.google.com' }, document: {
+    querySelector: selector => selector === 'model-response remy-goal-status-footer [data-test-id="status-container"]' ? status : null,
+    querySelectorAll: () => [],
+  } };
+  vm.runInNewContext(adapter, ctx);
+  assert.equal(ctx.AgentMonitorGemini.taskSelected(), true);
+  assert.equal(await ctx.AgentMonitorGemini.ensureTask({
+    waitFor: async () => { throw new Error('Task is already confirmed'); },
+    canAct: async () => { throw new Error('Task controls must not be changed'); },
+  }), true);
+  status = null;
+  assert.equal(ctx.AgentMonitorGemini.taskSelected(), false, 'ordinary Complete text is not Task evidence');
+});
+
+test('Task verification waits for controls to mount after a page refresh', async () => {
+  let pill = null;
+  const ctx = { location: { hostname: 'gemini.google.com' }, document: {
+    querySelector: selector => selector === 'remy-plan-pill' ? pill : null,
+    querySelectorAll: () => [],
+  } };
+  vm.runInNewContext(adapter, ctx);
+  assert.equal(await ctx.AgentMonitorGemini.ensureTask({
+    waitFor: async (predicate, timeout) => { assert.equal(timeout, 4000); pill = {}; return predicate(); },
+    canAct: async () => { throw new Error('No selection is needed after loading'); },
+  }), true);
+});
+
+test('a loading Gemini composer or running reply cannot trigger a Task-mode pause', async () => {
+  let generating = true, composerReady = true, checks = 0;
+  const messages = [];
+  const ctx = {
+    stopped: false, scanRunning: false, manualActionRunning: false, blockingUiRunning: false,
+    location: { href: 'https://gemini.google.com/u/2/app/task' },
+    AgentMonitorGemini: { taskSelected: () => false, quotaEvidence: () => null,
+      ensureTask: async () => { checks++; return false; } },
+    sendRuntime: async message => { messages.push(message); return { target: true }; },
+    isGenerating: () => generating, visible: () => composerReady, findComposer: () => ({}),
+    sameConversation: () => true, waitFor: async predicate => predicate(),
+    console: { error(...args) { throw new Error(args.join(' ')); } },
+  };
+  vm.runInNewContext(content.slice(content.indexOf('async function scan()'), content.indexOf('function scheduleScan(')), ctx);
+  await ctx.scan();
+  generating = false; composerReady = false;
+  await ctx.scan();
+  assert.equal(checks, 0);
+  assert.equal(messages.some(m => m.type === 'setPaused'), false);
+  composerReady = true;
+  await ctx.scan();
+  assert.equal(checks, 1);
+  assert.equal(messages.at(-1).reason, 'task-mode-required', 'a loaded unconfirmed Chat remains guarded');
+});
+
 test('quota text must show an exhausted limit or a reset notice with a disabled composer', () => {
   const ctx = { location: { hostname: 'gemini.google.com' } };
   vm.runInNewContext(adapter, ctx);

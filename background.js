@@ -1301,7 +1301,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         state.retryAt = null;
       }
       if (paused && message.reason === "task-mode-required") {
-        state.issue = "Open a Gemini Task, then Resume. Regular Chat mode cannot run this task.";
+        state.issue = "Could not confirm Gemini Task mode. Let the page load, then Resume. If this is regular Chat, open a Task.";
       }
       if (paused && message.reason === "usage-limit" && isGeminiUrl(state.url)) {
         state.issue = "Gemini reached a usage limit. Resume after the quota resets. Banner evidence was saved in Logs.";
