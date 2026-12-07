@@ -1440,16 +1440,17 @@ async function sendPrompt(text, requirePlugin = false, cyclePrompt = false) {
     }
     if (!pluginSelected()) {
       const draft = composerText(findComposer());
-      if (draft && draft !== '@' && comparableText(draft) !== comparableText(requested)) {
+      const mentionQuery = pluginLookupValues()[0] || '@DevSpace';
+      if (draft && draft !== '@' && !isPluginLookupPrefix(draft) && comparableText(draft) !== comparableText(requested)) {
         lastPromptFailureReason = 'composer-has-draft';
         return false;
       }
       // Retry only our unchanged failed draft or mention prefix, never user input.
-      if (draft && (draft === '@' || comparableText(draft) === comparableText(requested))) {
+      if (draft && (draft === '@' || isPluginLookupPrefix(draft) || comparableText(draft) === comparableText(requested))) {
         if (!await canAct() || !await clearComposer(findComposer())) return false;
       }
       if (!await canAct() || !await globalThis.AgentMonitorGemini.selectConnector({
-        matches: isPluginLabel, composerText, setComposerText, waitFor, canAct,
+        matches: isPluginLabel, query: mentionQuery, composerText, setComposerText, waitFor, canAct,
       })) {
         lastPromptFailureReason = 'plugin-selection-lost';
         return false;

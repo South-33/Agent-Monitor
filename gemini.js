@@ -110,17 +110,19 @@
       return [...(editor()?.querySelectorAll('[data-at-mention-chip="true"][data-mention-tool-name]') || [])]
         .some(node => matches(node.getAttribute('data-doc-chip-title') || node.textContent));
     },
-    async selectConnector({ matches, composerText, setComposerText, waitFor, canAct }) {
+    async selectConnector({ matches, query = '@DevSpace', composerText, setComposerText, waitFor, canAct }) {
       if (this.connectorSelected(matches)) return true;
       const composer = editor();
       if (!composer || composerText(composer) || !await canAct()) return false;
+      const lookup = String(query || '@DevSpace').trim();
+      const mention = lookup.startsWith('@') ? lookup : `@${lookup}`;
       composer.focus();
       composer.dispatchEvent(new KeyboardEvent('keydown', { key: '@', code: 'Digit2', shiftKey: true, bubbles: true }));
-      if (!await setComposerText(composer, '@')) return false;
-      composer.dispatchEvent(new KeyboardEvent('keyup', { key: '@', code: 'Digit2', shiftKey: true, bubbles: true }));
+      if (!await setComposerText(composer, mention)) return false;
+      composer.dispatchEvent(new KeyboardEvent('keyup', { key: mention.at(-1) || '@', bubbles: true }));
       const item = () => [...document.querySelectorAll('[id^="at-mentions-v2-item-"][role="menuitem"]')]
         .find(node => ready(node) && matches(node.getAttribute('aria-label') || node.textContent));
-      if (!await waitFor(item, 4000) || !await canAct() || composerText(composer) !== '@') return false;
+      if (!await waitFor(item, 4000) || !await canAct() || composerText(composer) !== mention) return false;
       item().click();
       return waitFor(() => this.connectorSelected(matches), 2000);
     },
