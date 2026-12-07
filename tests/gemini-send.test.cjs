@@ -76,8 +76,9 @@ test('every Gemini continuation requires a fresh composer connector and preserve
     clearComposer: async () => { draft = ''; return true; },
     setComposerText: async (_, text) => { draft = text; return true; },
     pluginSelected: () => chip, isPluginLabel: text => text.includes('DevSpace'),
-    pluginLookupValues: () => ['@devspace'],
-    isPluginLookupPrefix: text => '@devspace'.startsWith(String(text || '').toLowerCase()),
+    configuredPluginName: 'devspace laptop',
+    pluginLookupValues: () => ['@devspace laptop', '@devspacelaptop', '@devspace'],
+    isPluginLookupPrefix: text => ['@devspace laptop', '@devspacelaptop', '@devspace'].some(v => v.startsWith(String(text || '').toLowerCase())),
     submitComposer: async (_, url, requirePlugin) => {
       assert.equal(requirePlugin, true);
       assert.equal(chip, true);
@@ -87,7 +88,7 @@ test('every Gemini continuation requires a fresh composer connector and preserve
     AgentMonitorGemini: {
       ensureTask: async () => true,
       selectConnector: async ({ query, canAct }) => {
-        assert.equal(query, '@devspace');
+        assert.equal(query, 'devspace laptop');
         if (draft || !await canAct()) return false;
         mentions++; chip = true; return true;
       },

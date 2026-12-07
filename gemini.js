@@ -110,19 +110,45 @@
       return [...(editor()?.querySelectorAll('[data-at-mention-chip="true"][data-mention-tool-name]') || [])]
         .some(node => matches(node.getAttribute('data-doc-chip-title') || node.textContent));
     },
-    async selectConnector({ matches, query = '@DevSpace', composerText, setComposerText, waitFor, canAct }) {
+    async selectConnector({ matches, query = 'DevSpace', composerText, waitFor, canAct }) {
       if (this.connectorSelected(matches)) return true;
       const composer = editor();
       if (!composer || composerText(composer) || !await canAct()) return false;
-      const lookup = String(query || '@DevSpace').trim();
-      const mention = lookup.startsWith('@') ? lookup : `@${lookup}`;
-      composer.focus();
-      composer.dispatchEvent(new KeyboardEvent('keydown', { key: '@', code: 'Digit2', shiftKey: true, bubbles: true }));
-      if (!await setComposerText(composer, mention)) return false;
-      composer.dispatchEvent(new KeyboardEvent('keyup', { key: mention.at(-1) || '@', bubbles: true }));
+      const filter = String(query || 'DevSpace').trim().replace(/^@+/, '').replace(/\s+/g, ' ');
       const item = () => [...document.querySelectorAll('[id^="at-mentions-v2-item-"][role="menuitem"]')]
         .find(node => ready(node) && matches(node.getAttribute('aria-label') || node.textContent));
-      if (!await waitFor(item, 4000) || !await canAct() || composerText(composer) !== mention) return false;
+      const typeChar = async (ch, expected) => {
+        composer.focus();
+        const selection = window.getSelection();
+        if (selection && typeof document.createRange === 'function') {
+          const range = document.createRange();
+          range.selectNodeContents(composer);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        const keyInit = ch === '@' ? { key: '@', code: 'Digit2', shiftKey: true, bubbles: true } : { key: ch, bubbles: true };
+        composer.dispatchEvent(new KeyboardEvent('keydown', keyInit));
+        let inserted = false;
+        try { inserted = document.execCommand('insertText', false, ch); } catch { inserted = false; }
+        if (!inserted && composerText(composer) !== expected) return false;
+        composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+        composer.dispatchEvent(new KeyboardEvent('keyup', keyInit));
+        return waitFor(() => composerText(composer) === expected, 1000);
+      };
+      let typed = '@';
+      if (!await typeChar('@', typed)) return false;
+      if (!await waitFor(item, 700)) {
+        for (const ch of filter) {
+          if (!await canAct() || composerText(composer) !== typed) return false;
+          const next = typed + ch;
+          if (!await typeChar(ch, next)) return false;
+          typed = next;
+          if (await waitFor(item, 450)) break;
+        }
+      }
+      if (!item() && !await waitFor(item, 1500)) return false;
+      if (!await canAct() || composerText(composer) !== typed) return false;
       item().click();
       return waitFor(() => this.connectorSelected(matches), 2000);
     },

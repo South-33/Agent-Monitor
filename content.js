@@ -879,7 +879,8 @@ function textMentionsConfiguredPlugin(value) {
 }
 
 function pluginLookupValues() {
-  return configuredPluginAliases().map((alias) => `@${alias}`);
+  const raw = String(typeof configuredPluginName === "string" ? configuredPluginName : "").trim().replace(/^@+/, "").replace(/\s+/g, " ");
+  return [...new Set([raw ? `@${raw.toLowerCase()}` : "", ...configuredPluginAliases().map((alias) => `@${alias}`)].filter(Boolean))];
 }
 
 function isPluginLabel(value) {
@@ -1440,7 +1441,7 @@ async function sendPrompt(text, requirePlugin = false, cyclePrompt = false) {
     }
     if (!pluginSelected()) {
       const draft = composerText(findComposer());
-      const mentionQuery = pluginLookupValues()[0] || '@DevSpace';
+      const mentionQuery = String(typeof configuredPluginName === "string" ? configuredPluginName : "").trim().replace(/^@+/, "").replace(/\s+/g, " ") || "DevSpace";
       if (draft && draft !== '@' && !isPluginLookupPrefix(draft) && comparableText(draft) !== comparableText(requested)) {
         lastPromptFailureReason = 'composer-has-draft';
         return false;
@@ -1450,7 +1451,7 @@ async function sendPrompt(text, requirePlugin = false, cyclePrompt = false) {
         if (!await canAct() || !await clearComposer(findComposer())) return false;
       }
       if (!await canAct() || !await globalThis.AgentMonitorGemini.selectConnector({
-        matches: isPluginLabel, query: mentionQuery, composerText, setComposerText, waitFor, canAct,
+        matches: isPluginLabel, query: mentionQuery, composerText, waitFor, canAct,
       })) {
         lastPromptFailureReason = 'plugin-selection-lost';
         return false;
