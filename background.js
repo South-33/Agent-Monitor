@@ -16,7 +16,7 @@ const DEFAULT_SETTINGS = {
   handoffPrompt:
     "Write a concise handoff for an agent resuming this task in a fresh chat. Give the workspace path when available, the original goal and constraints, what is verified, what remains uncertain, and the most useful next steps. Point to the current files or evidence the next agent needs. Include past decisions when they prevent repeated work. If needed, save essential results before handing off.",
   continuePrompt:
-    "Continue the original user task. Check the current state, identify the most useful unfinished step within the agreed scope, perform it with available authorized tools, and verify the result. Work through meaningful remaining steps before stopping. Do not repeat settled work, widen the goal, or invent extra tasks just to keep working. If the goal is already complete or genuinely blocked, say so instead of creating more work.",
+    "Continue the original user task. Check the current state, identify the most useful unfinished step within the agreed scope, perform it with available authorized tools, and verify the result. Work through meaningful remaining steps before stopping. Do not repeat settled work, widen the goal, or invent unrelated tasks just to keep working. If the goal is already complete or genuinely blocked, say so instead of creating more work.",
   continuePresetIndex: 0,
   continuePresets: null,
   tabContinuePresets: {},
@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const CONTINUE_TERMINAL_NOTE =
-  "End with TASK_FINISHED on its own final line when the original goal is complete and verified. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
+  "End with TASK_FINISHED on its own final line only when the original goal is complete and verified. For open-ended optimization, training, or research goals without a fixed stop target, an early gain over baseline is not completion: keep testing distinct, high-leverage approaches until meaningful gains genuinely plateau or the user's target is met. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
 
 const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use neither marker and keep working toward the original goal.`;
 
@@ -824,8 +824,8 @@ function requestContinue(state, prompt, source = "automatic") {
 function terminalReviewPromptFor(kind) {
   const review = kind === "blocked"
     ? "Check the exact blocker and look for a reasonable, authorized way to make progress."
-    : "Check the original goal and acceptance criteria against the evidence. Verify any clear gap.";
-  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check only what you need to make the decision.\n\nOnce you have enough evidence, end with one marker on its own final line. Use RECONSIDER_FINISHED if the goal is verified. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. Use RECONSIDER_CONTINUE if you see a useful path and say what the Goal contract should do next. While the decision is still open, use no marker.`;
+    : "Check the original goal and acceptance criteria against the evidence, and verify any clear gap. If the user asked for open-ended optimization, training, or iterative improvement without a fixed stop target, verify that distinct high-leverage approaches were actually explored and that gains have genuinely plateaued, not merely that one or two rounds improved over baseline.";
+  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check only what you need to make the decision.\n\nOnce you have enough evidence, end with one marker on its own final line. Use RECONSIDER_FINISHED if the goal is verified and no worthwhile high-leverage path remains. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. Use RECONSIDER_CONTINUE if you see a useful path and say what the Goal contract should do next. While the decision is still open, use no marker.`;
 }
 
 function requestTerminalReview(state, kind, prompt = terminalReviewPromptFor(kind), source = "terminal-review") {
