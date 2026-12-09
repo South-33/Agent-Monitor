@@ -16,7 +16,7 @@ const DEFAULT_SETTINGS = {
   handoffPrompt:
     "Write a concise handoff for an agent resuming this task in a fresh chat. Give the workspace path when available, the original goal and constraints, what is verified, what remains uncertain, and the most useful next steps. Point to the current files or evidence the next agent needs. Include past decisions when they prevent repeated work. If needed, save essential results before handing off.",
   continuePrompt:
-    "Continue the original user task. Check the current state, identify the most useful unfinished step within the agreed scope, perform it with available authorized tools, and verify the result. Work through meaningful remaining steps before stopping. Do not repeat settled work, widen the goal, or invent unrelated tasks just to keep working. If the goal is already complete or genuinely blocked, say so instead of creating more work.",
+    "Continue the original user task with thoroughness and ownership. Check the current state, pick the highest-leverage unfinished work or meaningful improvement within the user's goal, carry it out with available authorized tools, and verify the result. Do not stop at a first working pass or early gain while worthwhile improvements, deeper verification, or stronger approaches remain. Avoid repeating settled work or drifting into unrelated tangents; finish only when the goal is thoroughly verified and no worthwhile next step remains, or when genuinely blocked.",
   continuePresetIndex: 0,
   continuePresets: null,
   tabContinuePresets: {},
@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const CONTINUE_TERMINAL_NOTE =
-  "End with TASK_FINISHED on its own final line only when the original goal is complete and verified. For open-ended optimization, training, or research goals without a fixed stop target, an early gain over baseline is not completion: keep testing distinct, high-leverage approaches until meaningful gains genuinely plateau or the user's target is met. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
+  "The user has given you full freedom and time to be thorough—do not rush to wrap up. End with TASK_FINISHED on its own final line only when the original goal is thoroughly verified and you see no remaining step that would meaningfully improve the outcome (an early gain or first working pass is not completion while worthwhile edge cases, deeper checks, or distinct high-leverage approaches remain). If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
 
 const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use neither marker and keep working toward the original goal.`;
 
@@ -134,7 +134,7 @@ const STARTER_CONTINUE_PRESETS = [
   DEFAULT_SETTINGS.continuePrompt,
   "continue",
   "Review the current state of the original user task. Identify the most important remaining gap, question assumptions that affect it, and choose the simplest useful next step. Use tools or research when they help, carry out the step, and verify the result. Improve supporting code or process only when it directly advances the requested goal. Do not broaden the scope or repeat work without a reason.",
-  "Critically reassess the original user goal, constraints, evidence and remaining work. Consider alternative approaches or a larger redesign only if evidence shows it would materially improve completing that goal. Run focused experiments or checks, preserve verified progress, and act on the best supported option. Finish the goal thoroughly, but do not expand it into unrelated research, cleanup, or optimizations merely to stay busy.",
+  "Critically reassess the original user goal, constraints, evidence, and remaining upside. Test stronger alternatives or a cleaner redesign when evidence shows it could materially improve the outcome. Run focused experiments or checks, preserve verified progress, and push the best-supported path thoroughly without drifting into unrelated busywork.",
 ];
 
 
@@ -824,8 +824,8 @@ function requestContinue(state, prompt, source = "automatic") {
 function terminalReviewPromptFor(kind) {
   const review = kind === "blocked"
     ? "Check the exact blocker and look for a reasonable, authorized way to make progress."
-    : "Check the original goal and acceptance criteria against the evidence, and verify any clear gap. If the user asked for open-ended optimization, training, or iterative improvement without a fixed stop target, verify that distinct high-leverage approaches were actually explored and that gains have genuinely plateaued, not merely that one or two rounds improved over baseline.";
-  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check only what you need to make the decision.\n\nOnce you have enough evidence, end with one marker on its own final line. Use RECONSIDER_FINISHED if the goal is verified and no worthwhile high-leverage path remains. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. Use RECONSIDER_CONTINUE if you see a useful path and say what the Goal contract should do next. While the decision is still open, use no marker.`;
+    : "Challenge the claim that this task is finished. Check the original goal, acceptance criteria, real evidence, edge cases, and remaining upside—not just whether a first pass works or improved once. Look for what was skipped, weakly verified, fragile, or still has clear room for a meaningful, high-leverage gain.";
+  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check what you need to make an honest, grounded decision.\n\nOnce you have enough evidence, end with one marker on its own final line. Use RECONSIDER_CONTINUE if you can identify any concrete, worthwhile next step toward the user's goal, and state what the Goal contract should do next. Use RECONSIDER_FINISHED only when the goal is thoroughly verified and no worthwhile high-leverage step remains. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. While the decision is still open, use no marker.`;
 }
 
 function requestTerminalReview(state, kind, prompt = terminalReviewPromptFor(kind), source = "terminal-review") {
