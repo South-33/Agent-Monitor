@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const CONTINUE_TERMINAL_NOTE =
-  "The user has given you full freedom and time to be thorough—do not rush to wrap up. End with TASK_FINISHED on its own final line only when the original goal is thoroughly verified and you see no remaining step that would meaningfully improve the outcome (an early gain or first working pass is not completion while worthwhile edge cases, deeper checks, or distinct high-leverage approaches remain). If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
+  "The user has given you full freedom and time to be thorough—do not rush to wrap up. Before ending with TASK_FINISHED, explicitly check the 2–3 strongest remaining candidate improvements, edge cases, or verification checks within the user's goal: if any is worthwhile and untested, do not finish—execute it now. End with TASK_FINISHED on its own final line only when the original goal is thoroughly verified and evidence shows no worthwhile next step remains. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
 
 const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use neither marker and keep working toward the original goal.`;
 
@@ -824,8 +824,8 @@ function requestContinue(state, prompt, source = "automatic") {
 function terminalReviewPromptFor(kind) {
   const review = kind === "blocked"
     ? "Check the exact blocker and look for a reasonable, authorized way to make progress."
-    : "Challenge the claim that this task is finished. Check the original goal, acceptance criteria, real evidence, edge cases, and remaining upside—not just whether a first pass works or improved once. Look for what was skipped, weakly verified, fragile, or still has clear room for a meaningful, high-leverage gain.";
-  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check what you need to make an honest, grounded decision.\n\nOnce you have enough evidence, end with one marker on its own final line. Use RECONSIDER_CONTINUE if you can identify any concrete, worthwhile next step toward the user's goal, and state what the Goal contract should do next. Use RECONSIDER_FINISHED only when the goal is thoroughly verified and no worthwhile high-leverage step remains. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. While the decision is still open, use no marker.`;
+    : "Challenge the claim that this task is finished. Check the original goal, acceptance criteria, real evidence, edge cases, and remaining upside—not just whether a first pass works or improved once. Explicitly list the 2–3 strongest remaining candidate improvements, untested edge cases, or higher-leverage approaches within the user's goal, and evaluate each against real evidence.";
+  return `This is an automated check. Use your judgment.\n\nReconsider contract\n${review} Check what you need to make an honest, grounded decision.\n\nOnce you have enough evidence, end with one marker on its own final line. If even one candidate is in-scope and worth pursuing, use RECONSIDER_CONTINUE and state what the Goal contract should do next. Use RECONSIDER_FINISHED only when the goal is thoroughly verified and you have concrete reasons why none of those candidates are worth doing. Use RECONSIDER_BLOCKED if progress needs user action and say what is needed. While the decision is still open, use no marker.`;
 }
 
 function requestTerminalReview(state, kind, prompt = terminalReviewPromptFor(kind), source = "terminal-review") {
