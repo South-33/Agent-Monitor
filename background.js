@@ -27,7 +27,7 @@ const DEFAULT_SETTINGS = {
 };
 
 const CONTINUE_TERMINAL_NOTE =
-  "The user has given you full freedom and time to be thorough—do not rush to wrap up. Before ending with TASK_FINISHED, explicitly check the 2–3 strongest remaining candidate improvements, edge cases, or verification checks within the user's goal: if any is worthwhile and untested, do not finish—execute it now. End with TASK_FINISHED on its own final line only when the original goal is thoroughly verified and evidence shows no worthwhile next step remains. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
+  "The user has given you full freedom and time to be thorough—do not end your turn early to check in, give status updates, or guess you are near a tool-call limit. Do not mirror the length of earlier short turns: treat this turn as a fresh, deep work session and keep executing until the goal is genuinely done, blocked on user action, or the system itself stops the turn. Before ending with TASK_FINISHED, explicitly check the 2–3 strongest remaining candidate improvements, edge cases, or verification checks within the user's goal: if any is worthwhile and untested, do not finish—execute it now. End with TASK_FINISHED on its own final line only when the original goal is thoroughly verified and evidence shows no worthwhile next step remains. If no authorized progress is possible without user action, explain what is needed and end with TASK_BLOCKED on its own final line.";
 
 const GOAL_CONTRACT = `Goal contract\n${CONTINUE_TERMINAL_NOTE} Otherwise use neither marker and keep working toward the original goal.`;
 
