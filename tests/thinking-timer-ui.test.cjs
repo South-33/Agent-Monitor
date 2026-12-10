@@ -88,3 +88,20 @@ assert.equal(controls.threadTimeText.textContent, '6h 12m worked · 1h 0m sleep 
 assert.equal(controls.threadTimeText.hidden, false);
 statusSandbox.renderStatus({ ...blocked, provider: 'chatgpt' });
 assert.equal(controls.threadTimeText.hidden, true);
+
+statusSandbox.Date = { now: () => 1_000_000 };
+statusSandbox.formatCountdown = sandbox.formatCountdown;
+statusSandbox.renderStatus({
+  isCurrentTab: false, currentTabSupported: true, provider: 'gemini',
+  isGenerating: true, wakeAt: null,
+  threadTime: { workedSeconds: 300, sleepSeconds: 0, trackedSeconds: 300 },
+});
+assert.equal(controls.taskStatus.textContent, 'Working');
+assert.equal(controls.statusDetail.textContent, 'Auto-continue off');
+statusSandbox.renderStatus({
+  isCurrentTab: false, currentTabSupported: true, provider: 'gemini',
+  isGenerating: false, wakeAt: 1_000_000 + 90_000,
+  threadTime: { workedSeconds: 300, sleepSeconds: 60, trackedSeconds: 360 },
+});
+assert.equal(controls.taskStatus.textContent, 'Sleeping');
+assert.equal(controls.statusDetail.textContent, 'Sleep ends in 1:30');

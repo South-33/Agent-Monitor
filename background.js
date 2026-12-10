@@ -6,9 +6,11 @@ const DEFAULT_SETTINGS = {
   preferredModel: "GPT-6.2",
   preferredGeminiModel: "Neon",
   preferredReasoning: "high",
-  enforceModelPreferences: true,
+  enforceModelPreferences: false,
   reviewWorkflow: false,
   housekeeping: false,
+  shortContinue: true,
+  shortContinueCount: null,
   globalAgentInstructions: "",
   targetTabIds: [],
   thinkingMinutes: 10,
@@ -551,6 +553,18 @@ function geminiThreadTime(url) {
     trackedSeconds: snapshot.trackedSeconds };
 }
 
+function stopGeminiThreadTimeForTab(tabId, keepKey = null) {
+  let changed = false;
+  for (const [key, time] of geminiThreadTimes.entries()) {
+    if (time.tabId === tabId && key !== keepKey && time.mode) {
+      advanceGeminiThreadTime(time);
+      time.mode = null;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 async function geminiRefreshAction(state, message) {
   if (!isGeminiUrl(state.url)) return null;
   const progress = message.geminiProgress;
@@ -682,8 +696,9 @@ function nextAction(state, phase, name, prompt) {
       const fullPrompt = prompt + globalInstructionSuffix()
         + (mode === "housekeeping" ? housekeepingGitSuffix(Boolean(settings.globalAgentInstructions)) : "");
       const previous = state.geminiPrompt;
+      const shortLimit = shortContinueLimitForTab(state.tabId, state.url);
       const compact = name === "sendContinue" && mode !== "recovery-check"
-        && previous?.prompt === fullPrompt && previous.shortTurns < 4;
+        && previous?.prompt === fullPrompt && previous.shortTurns < shortLimit;
       prompt = compact
         ? (mode === "housekeeping" ? "Continue the Housekeeping contract."
           : mode === "workflow-review" ? "Continue the Improve contract." : "Continue.")
@@ -764,7 +779,25 @@ function controlsForTab(tabId) {
   return { ...settings, ...saved,
     // Improve is opt-in for each tab. Old global defaults must not enable it.
     reviewWorkflow: Number.isInteger(tabId) ? saved?.reviewWorkflow === true : settings.reviewWorkflow === true,
+    enforceModelPreferences: Number.isInteger(tabId)
+      ? (typeof saved?.enforceModelPreferences === "boolean"
+        ? saved.enforceModelPreferences : settings.enforceModelPreferences === true)
+      : settings.enforceModelPreferences === true,
+    shortContinue: Number.isInteger(tabId)
+      ? (typeof saved?.shortContinue === "boolean" ? saved.shortContinue : settings.shortContinue !== false)
+      : settings.shortContinue !== false,
+    shortContinueCount: Number.isInteger(saved?.shortContinueCount)
+      ? saved.shortContinueCount
+      : (Number.isInteger(settings.shortContinueCount) ? settings.shortContinueCount : null),
   };
+}
+
+function shortContinueLimitForTab(tabId, url) {
+  const controls = controlsForTab(tabId);
+  if (controls.shortContinue === false) return 0;
+  const count = Number(controls.shortContinueCount);
+  if (Number.isInteger(count) && count >= 1) return Math.min(20, count);
+  return isGeminiUrl(url) ? 4 : 2;
 }
 
 function timersForTab(tabId) {
@@ -790,7 +823,9 @@ function cycleStage(tabId, task) {
 }
 
 function goalPromptForState(state) {
-  return state?.goalTurns && !isGeminiUrl(state.url) ? GOAL_CONTINUATION
+  const shortLimit = shortContinueLimitForTab(state?.tabId, state?.url);
+  const generic = shortLimit > 0 && (state?.goalTurns || 0) % (shortLimit + 1) !== 0;
+  return generic && !isGeminiUrl(state.url) ? GOAL_CONTINUATION
     : continuationPrompt(customContinueText(continuePromptForTab(state?.tabId)));
 }
 
@@ -801,7 +836,9 @@ function finishGoalTurn(state) {
 }
 
 function advanceGoalRound(state) {
-  if (state.cycleTask !== "goal" || (state.goalTurns || 0) < GOAL_TURNS_PER_ROUND) return;
+  const shortLimit = shortContinueLimitForTab(state?.tabId, state?.url);
+  const roundTurns = !isGeminiUrl(state?.url) && shortLimit > 0 ? shortLimit + 1 : GOAL_TURNS_PER_ROUND;
+  if (state.cycleTask !== "goal" || (state.goalTurns || 0) < roundTurns) return;
   state.goalTurns = 0;
   state.cycleTask = cycleTasks(state.tabId)[1] || "goal";
 }
@@ -1072,11 +1109,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       const previous = controlsForTab(tabId);
+      const rawShortCount = message.settings?.shortContinueCount;
+      const parsedShortCount = Number(rawShortCount);
       const controls = {
         reviewWorkflow: typeof message.settings?.reviewWorkflow === "boolean"
           ? message.settings.reviewWorkflow : previous.reviewWorkflow,
         housekeeping: typeof message.settings?.housekeeping === "boolean"
           ? message.settings.housekeeping : previous.housekeeping,
+        shortContinue: typeof message.settings?.shortContinue === "boolean"
+          ? message.settings.shortContinue : previous.shortContinue,
+        shortContinueCount: rawShortCount === null
+          ? null
+          : (Number.isInteger(parsedShortCount) && parsedShortCount >= 1
+            ? Math.min(20, parsedShortCount) : previous.shortContinueCount),
         enforceModelPreferences: typeof message.settings?.enforceModelPreferences === "boolean"
           ? message.settings.enforceModelPreferences : previous.enforceModelPreferences,
         preferredModel: typeof message.settings?.preferredModel === "string"
@@ -1089,6 +1134,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       settings = {
         ...settings,
         ...(tabId === undefined ? controls : {}),
+        ...(typeof message.settings?.enforceModelPreferences === "boolean"
+          ? { enforceModelPreferences: message.settings.enforceModelPreferences } : {}),
         thinkingMinutes: tabId === undefined
           ? Math.min(60, Math.max(1, Number(message.settings?.thinkingMinutes) || settings.thinkingMinutes || 10))
           : settings.thinkingMinutes,
@@ -1228,6 +1275,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const progressState = saved?.conversationKey === conversationKey(message.url) ? saved : null;
       const lastSeen = isCurrentTab ? lastSeenAt.get(tabId) || 0 : 0;
       const threadTime = geminiThreadTime(message.url);
+      const rawThreadTime = isGeminiUrl(message.url) ? geminiThreadTimes.get(geminiThreadKey(message.url)) : null;
+      const passiveWorking = !isCurrentTab && rawThreadTime?.mode === "worked";
+      const passiveWakeAt = !isCurrentTab && rawThreadTime?.mode === "sleep" && rawThreadTime.wakeAt > Date.now()
+        ? rawThreadTime.wakeAt : null;
       const stale = isCurrentTab && Date.now() - lastSeen >= 15000;
       const recoveryProtected = SENDING_PHASES.has(state?.phase)
         && !transientActionTimedOut(state);
@@ -1243,7 +1294,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         status: isCurrentTab ? state?.taskStatus || "ongoing" : "off",
         phase: isCurrentTab ? state?.phase || "watching" : "off",
         cycleStage: isCurrentTab ? cycleStage(tabId, state?.cycleTask) : null,
-        isGenerating: Boolean(isCurrentTab && state?.activeStartedAt),
+        isGenerating: Boolean(isCurrentTab ? state?.activeStartedAt : passiveWorking),
         extendedThinkingStartedAt: isCurrentTab ? state?.extendedThinkingStartedAt || null : null,
         extendedThinkingLimitMs: thinkingMinutes * 60 * 1000,
         workedSeconds: threadTime?.workedSeconds ?? workedTotal(state),
@@ -1254,7 +1305,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         logFileError,
         connected: Boolean(lastSeen && Date.now() - lastSeen < 15000),
         paused: Boolean(state?.paused),
-        wakeAt: state?.wakeAt || null,
+        wakeAt: isCurrentTab ? (state?.wakeAt || null) : passiveWakeAt,
       });
       return;
     }
@@ -1599,10 +1650,63 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         paused: !message.cyclePrompt && Boolean(state?.paused || cyclePromptPending), cyclePromptPending,
         pendingDelivery: pendingHandoffs.has(tabId), scanHistory: state?.historyScanned !== true,
         thinkingMinutes: timersForTab(tabId).thinkingMinutes,
-        enforceModelPreferences: controls.enforceModelPreferences !== false,
+        enforceModelPreferences: controls.enforceModelPreferences === true,
         preferredModel: gemini ? controls.preferredGeminiModel ?? DEFAULT_SETTINGS.preferredGeminiModel : controls.preferredModel,
         preferredReasoning: gemini ? "" : controls.preferredReasoning,
         pluginName: settings.pluginName || DEFAULT_SETTINGS.pluginName });
+      return;
+    }
+
+    if (message.type === "passiveStatus") {
+      const url = message.url || sender.tab?.url || "";
+      if (Number.isInteger(tabId) && !targetMatches(tabId) && isGeminiUrl(url)) {
+        const now = Date.now();
+        if (!isConversationUrl(url)) {
+          if (stopGeminiThreadTimeForTab(tabId)) await persistRuntime();
+          sendResponse({ ok: true });
+          return;
+        }
+        const key = geminiThreadKey(url);
+        stopGeminiThreadTimeForTab(tabId, key);
+        let time = geminiThreadTimes.get(key);
+        if (time && targetMatches(time.tabId) && time.tabId !== tabId) {
+          sendResponse({ ok: true });
+          return;
+        }
+        if (!time) {
+          time = { workedSeconds: 0, sleepSeconds: 0, trackedSeconds: 0, updatedAt: now, mode: null };
+          geminiThreadTimes.set(key, time);
+        }
+        advanceGeminiThreadTime(time, now);
+        const wasGenerating = time.mode === "worked";
+        if (message.isGenerating) {
+          time.mode = "worked";
+          time.wakeAt = 0;
+        } else {
+          const responseKey = String(message.responseKey || "");
+          if (responseKey && !time.lastSeenResponseKey && !wasGenerating) {
+            // Opening an already-finished thread must not start a fresh sleep from an old reply.
+            time.sleepResponseKey = responseKey;
+          }
+          const sleepMinutes = message.latestResponseIsSubstantive !== false
+            ? requestedSleepMinutes(message.latestResponseText) : null;
+          if (sleepMinutes && responseKey && responseKey !== time.sleepResponseKey
+              && (wasGenerating || (time.lastSeenResponseKey && responseKey !== time.lastSeenResponseKey))) {
+            time.sleepResponseKey = responseKey;
+            time.wakeAt = now + sleepMinutes * 60000;
+            time.mode = "sleep";
+          } else if (time.wakeAt > now && (!responseKey || responseKey === time.sleepResponseKey)) {
+            time.mode = "sleep";
+          } else {
+            time.wakeAt = 0;
+            time.mode = "idle";
+          }
+          if (responseKey) time.lastSeenResponseKey = responseKey;
+        }
+        time.tabId = tabId;
+        await persistRuntime();
+      }
+      sendResponse({ ok: true });
       return;
     }
 
@@ -2302,6 +2406,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await ready;
   removeMonitoringTab(tabId);
+  stopGeminiThreadTimeForTab(tabId);
   delete settings.tabContinuePresets?.[tabId];
   delete settings.tabControls?.[tabId];
   if (Object.hasOwn(tabTimers, tabId)) {
@@ -2311,6 +2416,15 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await persistSettings();
   await persistRuntime();
   syncKeepAwake();
+});
+
+chrome.tabs.onUpdated?.addListener(async (tabId, changeInfo) => {
+  if (!changeInfo?.url) return;
+  await ready;
+  if (targetMatches(tabId)) return;
+  const keepKey = isGeminiUrl(changeInfo.url) && isConversationUrl(changeInfo.url)
+    ? geminiThreadKey(changeInfo.url) : null;
+  if (stopGeminiThreadTimeForTab(tabId, keepKey)) await persistRuntime();
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {

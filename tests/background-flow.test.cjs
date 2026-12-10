@@ -97,7 +97,10 @@ function send(message, sender = {}) {
   assert.equal(ownership.thinkingMinutes, 2);
   assert.equal(ownership.preferredModel, 'GPT-6.2');
   assert.equal(ownership.preferredReasoning, 'high');
-  assert.equal(ownership.enforceModelPreferences, true, 'existing settings keep their previous behavior');
+  assert.equal(ownership.enforceModelPreferences, false, 'model automation defaults to unchecked');
+  await send({ type: 'saveSettings', settings: { enforceModelPreferences: true } });
+  assert.equal((await send({ type: 'isTargetTab' }, tab)).enforceModelPreferences, true,
+    'checkbox on is persisted and returned to the monitor');
   await send({ type: 'saveSettings', settings: { enforceModelPreferences: false } });
   assert.equal((await send({ type: 'isTargetTab' }, tab)).enforceModelPreferences, false,
     'checkbox off is persisted and returned to the monitor');

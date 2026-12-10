@@ -17,6 +17,8 @@ const preferredReasoning = document.querySelector("#preferredReasoning");
 const enforceModelPreferences = document.querySelector("#enforceModelPreferences");
 const reviewWorkflow = document.querySelector("#reviewWorkflow");
 const housekeeping = document.querySelector("#housekeeping");
+const shortContinue = document.querySelector("#shortContinue");
+const shortContinueCount = document.querySelector("#shortContinueCount");
 const cycleStage = document.querySelector("#cycleStage");
 const sendNowButtons = document.querySelectorAll("[data-send-now]");
 const pluginName = document.querySelector("#pluginName");
@@ -67,6 +69,10 @@ function updateModelControls() {
   preferredReasoning.disabled = !settingsLoaded || !enforceModelPreferences.checked || preferredModel.dataset?.provider === "gemini";
 }
 
+function defaultShortContinueCount() {
+  return preferredModel.dataset?.provider === "gemini" ? 4 : 2;
+}
+
 function syncSavedSettings(settings) {
   savedSettings = settings;
   if (!settingsLoaded) return;
@@ -77,9 +83,16 @@ function syncSavedSettings(settings) {
     if (document.activeElement !== preferredModel) preferredModel.value = preferredModel.dataset?.provider === "gemini"
       ? controls.preferredGeminiModel ?? "Neon" : controls.preferredModel || "";
     preferredReasoning.value = controls.preferredReasoning || "";
-    enforceModelPreferences.checked = controls.enforceModelPreferences !== false;
+    enforceModelPreferences.checked = controls.enforceModelPreferences === true;
     reviewWorkflow.checked = controls.reviewWorkflow === true;
     housekeeping.checked = controls.housekeeping === true;
+    if (typeof shortContinue !== "undefined" && shortContinue) {
+      shortContinue.checked = controls.shortContinue !== false;
+      if (shortContinueCount && !settingsTimer && document.activeElement !== shortContinueCount) {
+        shortContinueCount.value = controls.shortContinueCount ?? defaultShortContinueCount();
+      }
+      if (shortContinueCount) shortContinueCount.disabled = !settingsLoaded || !shortContinue.checked;
+    }
     updateModelControls();
     if (typeof pluginName !== "undefined" && !settingsTimer && document.activeElement !== pluginName) {
       pluginName.value = settings.pluginName || "DevSpace";
@@ -183,7 +196,11 @@ function renderStatus(result) {
   let label = "Off";
   let detail = "";
   if (result.lookupFailed) { label = "Unavailable"; detail = "Reload the extension"; }
-  else if (!monitoring) detail = result.currentTabSupported ? "" : "Open a ChatGPT or Gemini tab";
+  else if (!monitoring) {
+    if (result.isGenerating) { label = "Working"; detail = "Auto-continue off"; }
+    else if (result.wakeAt) { label = "Sleeping"; detail = `Sleep ends in ${formatCountdown(result.wakeAt - Date.now())}`; }
+    else detail = result.currentTabSupported ? "" : "Open a ChatGPT or Gemini tab";
+  }
   else if (paused) { label = "Paused"; detail = result.issue || ""; }
   else if (value === "finished") label = "Finished";
   else if (value === "blocked") { label = "Blocked"; detail = "Waiting for you"; }
@@ -195,7 +212,7 @@ function renderStatus(result) {
 
   taskStatus.textContent = label;
   taskStatus.title = result.provider === "gemini" ? "Gemini Task" : "ChatGPT";
-  taskStatus.className = `task-status ${paused ? "paused" : result.issue || result.lookupFailed ? "error" : value}`;
+  taskStatus.className = `task-status ${paused ? "paused" : result.issue || result.lookupFailed ? "error" : !monitoring && result.isGenerating ? "ongoing" : value}`;
   statusDetail.textContent = detail;
   statusDetail.hidden = !detail;
   statusDetail.className = `status-detail${result.issue || result.lookupFailed ? " error" : ""}`;
@@ -343,10 +360,12 @@ async function savePopupSettings() {
   settingsTimer = null;
   const minutes = Number(threshold.value);
   const thinking = Number(thinkingMinutes.value);
+  const shortCount = typeof shortContinueCount !== "undefined" && shortContinueCount ? Number(shortContinueCount.value) : NaN;
   const settings = {};
   if (editedFields.has(threshold) && minutes >= 1 && minutes <= 720) settings.thresholdMinutes = minutes;
   if (editedFields.has(thinkingMinutes) && thinking >= 1 && thinking <= 60) settings.thinkingMinutes = thinking;
   if (editedFields.has(pluginName)) settings.pluginName = pluginName.value;
+  if (typeof shortContinueCount !== "undefined" && editedFields.has(shortContinueCount) && Number.isInteger(shortCount) && shortCount >= 1 && shortCount <= 20) settings.shortContinueCount = shortCount;
   editedFields.clear();
   if (!Object.keys(settings).length) return;
   await saveControlSettings(settings);
@@ -371,12 +390,16 @@ async function loadSettings() {
     preferredModel.value = preferredModel.dataset?.provider === "gemini"
       ? settings.preferredGeminiModel ?? "Neon" : settings.preferredModel || "";
     preferredReasoning.value = settings.preferredReasoning || "";
-    enforceModelPreferences.checked = settings.enforceModelPreferences !== false;
+    enforceModelPreferences.checked = settings.enforceModelPreferences === true;
     enforceModelPreferences.disabled = false;
     reviewWorkflow.checked = settings.reviewWorkflow === true;
     reviewWorkflow.disabled = false;
     housekeeping.checked = settings.housekeeping === true;
     housekeeping.disabled = false;
+    shortContinue.checked = settings.shortContinue !== false;
+    shortContinue.disabled = false;
+    shortContinueCount.value = settings.shortContinueCount ?? defaultShortContinueCount();
+    shortContinueCount.disabled = !shortContinue.checked;
     presets = settings.continuePresets;
     activePreset = settings.continuePresetIndex;
     continuePrompt.value = presets[activePreset];
@@ -483,7 +506,7 @@ continuePrompt.addEventListener("input", () => {
   promptTimer = setTimeout(savePrompt, 350);
 });
 continuePrompt.addEventListener("blur", () => { if (promptTimer) void savePrompt(); });
-for (const field of [threshold, thinkingMinutes, pluginName]) {
+for (const field of [threshold, thinkingMinutes, pluginName, shortContinueCount]) {
   field.addEventListener("input", () => {
     editedFields.add(field);
     clearTimeout(settingsTimer);
@@ -515,6 +538,10 @@ enforceModelPreferences.addEventListener("change", () => {
 });
 reviewWorkflow.addEventListener("change", () => void saveControlSettings({ reviewWorkflow: reviewWorkflow.checked }));
 housekeeping.addEventListener("change", () => void saveControlSettings({ housekeeping: housekeeping.checked }));
+shortContinue.addEventListener("change", () => {
+  shortContinueCount.disabled = !settingsLoaded || !shortContinue.checked;
+  void saveControlSettings({ shortContinue: shortContinue.checked });
+});
 chooseLogFolderButton.addEventListener("click", async () => {
   await chrome.tabs.create({ url: chrome.runtime.getURL("logs.html") });
 });

@@ -178,7 +178,7 @@ function harness(initialSettings = {}) {
     status: (key, text, extra = {}, id = 1) => send({ type: 'status', url: urls.get(id),
       isGenerating: false, responseKey: key, latestResponseText: text,
       latestResponseIsSubstantive: true, composerEmpty: true, ...extra }, id),
-    ack: (action = 'sendContinue') => send({ type: 'commandResult', action, ok: true, url: geminiUrl }),
+    ack: (action = 'sendContinue', id = 1) => send({ type: 'commandResult', action, ok: true, url: urls.get(id) }, id),
     view: (id = 1) => send({ type: 'getMonitorStatus', tabId: id, url: urls.get(id) }, id),
   };
 }
@@ -491,6 +491,98 @@ test('old full prompts do not retain obsolete sleep markers or wait caps', async
   assert.doesNotMatch(refreshed.prompt, /MONITOR_SLEEP_MINUTES/);
   assert.doesNotMatch(refreshed.prompt, /480|540|600-second/);
   assert.doesNotMatch(refreshed.prompt, /My Gemini usage|Remote computer/);
+});
+
+test('model automation defaults to unchecked and persists its toggle for new tabs', async () => {
+  const h = harness();
+  assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.enforceModelPreferences, false);
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { enforceModelPreferences: true } });
+  assert.equal((await h.send({ type: 'getSettings', tabId: 2 })).settings.enforceModelPreferences, true);
+  await h.send({ type: 'saveSettings', tabId: 2, settings: { enforceModelPreferences: false } });
+  assert.equal((await h.send({ type: 'getSettings', tabId: 3 })).settings.enforceModelPreferences, false);
+  assert.equal((await h.send({ type: 'getSettings', tabId: 1 })).settings.enforceModelPreferences, true,
+    'existing per-tab opt-in stays intact');
+});
+
+test('short continue checkbox and per-tab count control the custom/generic loop on Gemini', async () => {
+  const h = harness();
+  await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the experiment.' });
+  await h.start(1);
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { shortContinue: true, shortContinueCount: 1 } });
+  const first = await h.status('t1', 'Work remains.');
+  assert.match(first.prompt, /Finish the experiment\./);
+  await h.ack();
+  const generic1 = await h.status('t2', 'Work remains.', { latestUserText: first.prompt });
+  assert.equal(generic1.prompt, 'Continue.');
+  await h.ack();
+  const custom2 = await h.status('t3', 'Work remains.', { latestUserText: generic1.prompt });
+  assert.equal(custom2.prompt, first.prompt);
+  await h.ack();
+  const generic2 = await h.status('t4', 'Work remains.', { latestUserText: custom2.prompt });
+  assert.equal(generic2.prompt, 'Continue.');
+  await h.ack();
+
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { shortContinue: false } });
+  const custom3 = await h.status('t5', 'Work remains.', { latestUserText: generic2.prompt });
+  assert.equal(custom3.prompt, first.prompt);
+  await h.ack();
+  const custom4 = await h.status('t6', 'Work remains.', { latestUserText: custom3.prompt });
+  assert.equal(custom4.prompt, first.prompt);
+  await h.ack();
+
+  h.urls.set(3, 'https://gemini.google.com/u/0/app/other-task');
+  await h.start(3);
+  const otherFirst = await h.status('o1', 'Work remains.', {}, 3);
+  await h.ack('sendContinue', 3);
+  let prev = otherFirst;
+  for (let i = 1; i <= 4; i++) {
+    const next = await h.status(`o-short-${i}`, 'Work remains.', { latestUserText: prev.prompt }, 3);
+    assert.equal(next.prompt, 'Continue.');
+    await h.ack('sendContinue', 3);
+    prev = next;
+  }
+  const otherRepeat = await h.status('o-repeat', 'Work remains.', { latestUserText: prev.prompt }, 3);
+  assert.equal(otherRepeat.prompt, otherFirst.prompt);
+});
+
+test('passive Gemini tracking records work, sleep, and idle without clicking Monitor', async () => {
+  const h = harness();
+  await h.send({
+    type: 'passiveStatus', url: geminiUrl, isGenerating: false,
+    responseKey: 'old-reply', latestResponseText: 'Done earlier.\nMONITOR_SLEEP_MINUTES=60',
+  }, 1);
+  let view = await h.view();
+  assert.equal(view.isCurrentTab, false);
+  assert.equal(view.isGenerating, false);
+  assert.equal(view.wakeAt, null);
+
+  await h.send({ type: 'passiveStatus', url: geminiUrl, isGenerating: true }, 1);
+  h.advance(10 * 60000);
+  view = await h.view();
+  assert.equal(view.isCurrentTab, false);
+  assert.equal(view.isGenerating, true);
+  assert.equal(view.threadTime.workedSeconds, 600);
+
+  await h.send({
+    type: 'passiveStatus', url: geminiUrl, isGenerating: false,
+    responseKey: 'new-sleep', latestResponseText: 'Waiting for job.\nMONITOR_SLEEP_MINUTES=30',
+  }, 1);
+  h.advance(20 * 60000);
+  view = await h.view();
+  assert.equal(view.isGenerating, false);
+  assert.ok(view.wakeAt > h.now());
+  assert.equal(view.threadTime.sleepSeconds, 1200);
+
+  h.advance(20 * 60000);
+  view = await h.view();
+  assert.equal(view.wakeAt, null);
+  assert.equal(view.threadTime.sleepSeconds, 1800);
+  assert.equal(view.threadTime.trackedSeconds, 600 + 2400);
+
+  await h.close(1);
+  h.advance(3600000);
+  view = await h.view();
+  assert.equal(view.threadTime.trackedSeconds, 3000);
 });
 
 

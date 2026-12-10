@@ -8,6 +8,7 @@ let blockingUiRunning = false;
 let lastScanGenerating = null;
 let lastGeneratingReportAt = 0;
 let idleSince = 0;
+let passiveReport = null;
 let intervalId;
 let observer;
 let observerScanTimer;
@@ -1717,6 +1718,40 @@ async function recoverConversationLoad() {
   return true;
 }
 
+async function passiveGeminiScan(scannedUrl) {
+  if (!globalThis.AgentMonitorGemini) return;
+  if (!isConversationPage()) {
+    if (passiveReport?.inConversation) {
+      passiveReport = { url: scannedUrl, inConversation: false, generating: false, responseKey: "", reportedAt: Date.now() };
+      await sendRuntime({ type: "passiveStatus", url: scannedUrl, isGenerating: false });
+    }
+    return;
+  }
+  const generating = isGenerating();
+  const now = Date.now();
+  const completed = generating ? { responseKey: "", text: "", substantive: false } : captureResponse();
+  const sameUrl = passiveReport?.inConversation && sameConversation(passiveReport.url);
+  const changed = !sameUrl
+    || passiveReport.generating !== generating
+    || (!generating && completed.responseKey && passiveReport.responseKey !== completed.responseKey);
+  if (!changed && (!generating || now - passiveReport.reportedAt < 15000)) return;
+  passiveReport = {
+    url: scannedUrl,
+    inConversation: true,
+    generating,
+    responseKey: completed.responseKey || (sameUrl ? passiveReport.responseKey : ""),
+    reportedAt: now,
+  };
+  await sendRuntime({
+    type: "passiveStatus",
+    url: location.href,
+    isGenerating: generating,
+    responseKey: completed.responseKey,
+    latestResponseText: completed.text,
+    latestResponseIsSubstantive: completed.substantive,
+  });
+}
+
 async function scan() {
   if (stopped || scanRunning || manualActionRunning || blockingUiRunning || globalThis.__agentMonitorImageSending) return;
   const scannedUrl = location.href;
@@ -1728,9 +1763,14 @@ async function scan() {
     extendedThinkingLimitMs = Math.min(60, Math.max(1, Number(tabRole.thinkingMinutes) || 10)) * 60 * 1000;
     if (tabRole.pluginName) configuredPluginName = String(tabRole.pluginName).trim() || "DevSpace";
     if (!tabRole.target) {
-      if (!tabRole.cyclePromptPending && !manualActionRunning) stopMonitor();
+      if (globalThis.AgentMonitorGemini) {
+        if (!tabRole.cyclePromptPending && !manualActionRunning) await passiveGeminiScan(scannedUrl);
+      } else if (!tabRole.cyclePromptPending && !manualActionRunning) {
+        stopMonitor();
+      }
       return;
     }
+    passiveReport = null;
 
     if (tabRole.paused) { resetExtendedThinking("monitor-reset"); return; }
     if (globalThis.AgentMonitorGemini && !isGenerating()) {

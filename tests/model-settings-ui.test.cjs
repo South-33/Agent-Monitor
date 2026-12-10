@@ -7,6 +7,10 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'popup.html'), 'utf8');
 const script = fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8');
 
 assert.match(html, /id="enforceModelPreferences" type="checkbox"/);
+assert.doesNotMatch(html, /id="enforceModelPreferences"[^>]*checked/,
+  'model automation checkbox must not default to checked in HTML');
+assert.match(html, /id="shortContinue" type="checkbox"/);
+assert.match(html, /id="shortContinueCount"[^>]*type="number"/);
 assert.match(html, /<select id="preferredModel" disabled>/,
   'a real select shows all models instead of filtering a datalist to typed text');
 assert.match(html, /<option value="GPT-6\.2">GPT-6\.2<\/option>/);

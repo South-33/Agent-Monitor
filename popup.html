@@ -57,7 +57,9 @@
       .workflow-toggle, .cycle-option { display: flex; align-items: center; gap: 6px; }
       .workflow-toggle { cursor: pointer; }
       .workflow-toggle input { margin: 0; accent-color: var(--accent); }
-      .cycle-options { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+      .cycle-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
+      .inline-count { width: 44px; height: 26px; padding: 2px 5px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+      .inline-count:disabled { opacity: .55; }
       .send-now { width: 26px; height: 26px; padding: 0; border-radius: 6px; background: var(--surface); color: var(--accent); }
       #cycleStage { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
       .field { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 11px; }
@@ -74,7 +76,7 @@
   <body>
     <section class="status-card">
       <div class="status-row"><span class="task-status" id="taskStatus">Connecting</span><span class="worked" id="workedText">0m / 150m</span></div>
-      <div class="thread-time" id="threadTimeText" hidden title="Totals for this thread while monitored. Work includes active VM waits. Sleep is an extension wait. Idle is time between turns. Pause and Stop do not count."></div>
+      <div class="thread-time" id="threadTimeText" hidden title="Totals for this thread while open. Work includes active VM waits. Sleep is an extension wait. Idle is time between turns."></div>
       <div class="status-detail" id="statusDetail" hidden></div>
       <input class="progress" id="progress" type="range" min="0" max="150" value="0" aria-label="Handoff progress" title="Drag to set minutes already worked toward handoff" disabled />
       <button class="retry-button" id="retryButton">Retry</button>
@@ -82,7 +84,7 @@
     <div class="actions"><button class="monitor-button" id="monitorButton" disabled>Monitor this tab</button><button class="pause-button" id="pauseButton">Pause</button><button class="swap-button" id="swapButton">Handoff</button></div>
     <section class="settings-card" aria-label="Monitor settings">
       <div class="settings-row model-row">
-        <label class="model-toggle" title="Apply model and reasoning automatically"><input id="enforceModelPreferences" type="checkbox" aria-label="Apply model and reasoning automatically" disabled checked /></label>
+        <label class="model-toggle" title="Apply model and reasoning automatically"><input id="enforceModelPreferences" type="checkbox" aria-label="Apply model and reasoning automatically" disabled /></label>
         <label class="field" for="preferredModel">Model <select id="preferredModel" disabled>
           <option value="">Keep current</option>
           <option value="GPT-6.2">GPT-6.2</option>
@@ -104,6 +106,10 @@
         <div class="cycle-option">
           <label class="workflow-toggle"><input id="housekeeping" type="checkbox" disabled /> Housekeeping</label>
           <button class="send-now" type="button" data-send-now="housekeeping" aria-label="Send Housekeeping now" title="Stop reply and send Housekeeping" disabled>↗</button>
+        </div>
+        <div class="cycle-option">
+          <label class="workflow-toggle" title="Send short 'Continue.' prompts between custom goal prompts"><input id="shortContinue" type="checkbox" disabled checked /> Short</label>
+          <input id="shortContinueCount" class="inline-count" type="number" min="1" max="20" aria-label="Short continues before repeating custom prompt" title="Short continues before repeating the custom prompt" disabled />
         </div>
         <span id="cycleStage" role="status" hidden></span>
       </div>
