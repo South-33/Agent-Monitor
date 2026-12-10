@@ -57,8 +57,8 @@
       .workflow-toggle, .cycle-option { display: flex; align-items: center; gap: 6px; }
       .workflow-toggle { cursor: pointer; }
       .workflow-toggle input { margin: 0; accent-color: var(--accent); }
-      .cycle-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
-      .inline-count { width: 44px; height: 26px; padding: 2px 5px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+      .cycle-options { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      .inline-count { width: 38px; height: 26px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
       .inline-count:disabled { opacity: .55; }
       .send-now { width: 26px; height: 26px; padding: 0; border-radius: 6px; background: var(--surface); color: var(--accent); }
       #cycleStage { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -108,7 +108,7 @@
           <button class="send-now" type="button" data-send-now="housekeeping" aria-label="Send Housekeeping now" title="Stop reply and send Housekeeping" disabled>↗</button>
         </div>
         <div class="cycle-option">
-          <label class="workflow-toggle" title="Send short 'Continue.' prompts between custom goal prompts"><input id="shortContinue" type="checkbox" disabled checked /> Short</label>
+          <label class="workflow-toggle" title="Send short 'Continue.' prompts between custom goal prompts"><input id="shortContinue" type="checkbox" aria-label="Send short Continue prompts between custom goal prompts" disabled checked /></label>
           <input id="shortContinueCount" class="inline-count" type="number" min="1" max="20" aria-label="Short continues before repeating custom prompt" title="Short continues before repeating the custom prompt" disabled />
         </div>
         <span id="cycleStage" role="status" hidden></span>
