@@ -9,7 +9,7 @@ const DEFAULT_SETTINGS = {
   enforceModelPreferences: false,
   reviewWorkflow: false,
   housekeeping: false,
-  shortContinue: true,
+  shortContinue: false,
   shortContinueCount: null,
   globalAgentInstructions: "",
   targetTabIds: [],
@@ -783,9 +783,8 @@ function controlsForTab(tabId) {
       ? (typeof saved?.enforceModelPreferences === "boolean"
         ? saved.enforceModelPreferences : settings.enforceModelPreferences === true)
       : settings.enforceModelPreferences === true,
-    shortContinue: Number.isInteger(tabId)
-      ? (typeof saved?.shortContinue === "boolean" ? saved.shortContinue : settings.shortContinue !== false)
-      : settings.shortContinue !== false,
+    // Short-continue is opt-in per tab so old global defaults do not auto-enable it.
+    shortContinue: Number.isInteger(tabId) ? saved?.shortContinue === true : settings.shortContinue === true,
     shortContinueCount: Number.isInteger(saved?.shortContinueCount)
       ? saved.shortContinueCount
       : (Number.isInteger(settings.shortContinueCount) ? settings.shortContinueCount : null),
@@ -794,7 +793,7 @@ function controlsForTab(tabId) {
 
 function shortContinueLimitForTab(tabId, url) {
   const controls = controlsForTab(tabId);
-  if (controls.shortContinue === false) return 0;
+  if (!controls.shortContinue) return 0;
   const count = Number(controls.shortContinueCount);
   if (Number.isInteger(count) && count >= 1) return Math.min(20, count);
   return isGeminiUrl(url) ? 4 : 2;

@@ -87,7 +87,7 @@ function syncSavedSettings(settings) {
     reviewWorkflow.checked = controls.reviewWorkflow === true;
     housekeeping.checked = controls.housekeeping === true;
     if (typeof shortContinue !== "undefined" && shortContinue) {
-      shortContinue.checked = controls.shortContinue !== false;
+      shortContinue.checked = controls.shortContinue === true;
       if (shortContinueCount && !settingsTimer && document.activeElement !== shortContinueCount) {
         shortContinueCount.value = controls.shortContinueCount ?? defaultShortContinueCount();
       }
@@ -396,7 +396,7 @@ async function loadSettings() {
     reviewWorkflow.disabled = false;
     housekeeping.checked = settings.housekeeping === true;
     housekeeping.disabled = false;
-    shortContinue.checked = settings.shortContinue !== false;
+    shortContinue.checked = settings.shortContinue === true;
     shortContinue.disabled = false;
     shortContinueCount.value = settings.shortContinueCount ?? defaultShortContinueCount();
     shortContinueCount.disabled = !shortContinue.checked;

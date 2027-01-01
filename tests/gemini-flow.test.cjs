@@ -238,7 +238,7 @@ test('Remote computer waits stay in the active turn and count as work across res
 
 test('Housekeeping and Reconsider continue on each completed reply', async () => {
   const h = harness(); await h.start();
-  await h.send({ type: 'saveSettings', tabId: 1, settings: { housekeeping: true } });
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { housekeeping: true, shortContinue: true } });
   let action = await h.status('initial', 'Work remains.');
   await h.ack();
   for (let i = 1; i <= 3; i++) {
@@ -386,6 +386,7 @@ test('resuming after a quota reset retries an unsent automated prompt', async ()
 
 test('Gemini repeats the full Goal after four short continuations across rounds and restarts', async () => {
   const h = harness(); await h.start();
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { shortContinue: true } });
   await h.send({ type: 'saveContinuePreset', index: 0, text: 'Finish the agreed experiment.' });
   await h.send({ type: 'saveAgentInstructions', text: '# Style\nKeep language clear.' });
   await h.send({ type: 'historyScanComplete', url: geminiUrl, workedSeconds: 20000 });
@@ -429,6 +430,7 @@ test('Gemini repeats the full Goal after four short continuations across rounds 
 
 test('Gemini refreshes changed instructions immediately and counts only accepted sends', async () => {
   const h = harness(); await h.start();
+  await h.send({ type: 'saveSettings', tabId: 1, settings: { shortContinue: true } });
   const first = await h.status('first', 'Work remains.');
   await h.send({ type: 'commandResult', url: geminiUrl, action: 'sendContinue', ok: false, reason: 'send-button-unavailable' });
   h.advance(60000);
@@ -532,8 +534,13 @@ test('short continue checkbox and per-tab count control the custom/generic loop 
 
   h.urls.set(3, 'https://gemini.google.com/u/0/app/other-task');
   await h.start(3);
+  assert.equal((await h.send({ type: 'getSettings', tabId: 3 })).settings.shortContinue, false);
   const otherFirst = await h.status('o1', 'Work remains.', {}, 3);
   await h.ack('sendContinue', 3);
+  const otherNoShort = await h.status('o-no-short', 'Work remains.', { latestUserText: otherFirst.prompt }, 3);
+  assert.equal(otherNoShort.prompt, otherFirst.prompt, 'short continue defaults to off on new tabs');
+  await h.ack('sendContinue', 3);
+  await h.send({ type: 'saveSettings', tabId: 3, settings: { shortContinue: true } });
   let prev = otherFirst;
   for (let i = 1; i <= 4; i++) {
     const next = await h.status(`o-short-${i}`, 'Work remains.', { latestUserText: prev.prompt }, 3);

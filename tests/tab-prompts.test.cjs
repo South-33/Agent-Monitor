@@ -94,7 +94,7 @@ function worker(session = browserSession) {
   harness = worker();
   const readStage = async () => (await harness.send({ type: 'getMonitorStatus', tabId: 4, url: reviewUrl })).cycleStage;
   assert.deepEqual({ ...await readStage() }, { step: 1, total: 2, label: 'Goal' });
-  await harness.send({ type: 'saveSettings', tabId: 4, settings: { housekeeping: true } });
+  await harness.send({ type: 'saveSettings', tabId: 4, settings: { housekeeping: true, shortContinue: true } });
   assert.deepEqual({ ...await readStage() }, { step: 1, total: 3, label: 'Goal' });
   const ownership = await harness.send({ type: 'isTargetTab' }, reviewSender);
   assert.equal(ownership.preferredModel, 'GPT-6');
@@ -212,6 +212,7 @@ function worker(session = browserSession) {
   // Only successful deliveries count, with independent cycles for each thread.
   const cycleUrl = 'https://chatgpt.com/c/2';
   const cycleSender = { tab: { id: 2, url: cycleUrl } };
+  await harness.send({ type: 'saveSettings', tabId: 2, settings: { shortContinue: true } });
   const continuation = key => harness.send({ type: 'status', url: cycleUrl, isGenerating: false,
     responseKey: key, latestResponseText: 'More work remains.' }, cycleSender);
   const generic1 = await continuation('cycle-goal-1');
