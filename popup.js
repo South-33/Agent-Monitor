@@ -79,7 +79,9 @@ function syncSavedSettings(settings) {
   if (!pendingControlWrites) {
     const savedControls = settings.tabControls?.[promptTabId];
     const controls = { ...settings, ...savedControls,
-      reviewWorkflow: savedControls?.reviewWorkflow === true };
+      reviewWorkflow: savedControls?.reviewWorkflow === true,
+      housekeeping: savedControls?.housekeeping === true,
+      shortContinue: savedControls?.shortContinue === true };
     if (document.activeElement !== preferredModel) preferredModel.value = preferredModel.dataset?.provider === "gemini"
       ? controls.preferredGeminiModel ?? "Neon" : controls.preferredModel || "";
     preferredReasoning.value = controls.preferredReasoning || "";

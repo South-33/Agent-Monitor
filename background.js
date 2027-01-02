@@ -343,6 +343,14 @@ async function initialize() {
     settings.modelDefaultsV62 = true;
     settingsChanged = true;
   }
+  if (!settings.shortContinueDefaultOffV1) {
+    settings.shortContinue = false;
+    for (const controls of Object.values(settings.tabControls || {})) {
+      if (controls && typeof controls === "object") controls.shortContinue = false;
+    }
+    settings.shortContinueDefaultOffV1 = true;
+    settingsChanged = true;
+  }
 
   settings.targetTabIds = Array.isArray(settings.targetTabIds)
     ? [...new Set(settings.targetTabIds.filter(Number.isInteger))]
