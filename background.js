@@ -160,6 +160,8 @@ const DIAGNOSTIC_EVENTS = new Set([
   "pause-changed",
   "quota-limit",
   "gemini-page-refresh",
+  "tab-crash-reload",
+  "tab-recovered",
   "watchdog-detected",
   "watchdog-reset",
   "watchdog-timeout",
@@ -246,6 +248,7 @@ function recordDiagnostic(event, details = {}) {
       "composer-has-draft", "composer-insert-failed", "composer-text-mismatch",
       "plugin-selection-lost",
       "tab-unavailable", "content-attach-failed", "content-unreachable", "command-unconfirmed",
+      "tab-crashed", "tab-unresponsive", "tab-discarded", "reload-failed",
       "send-button-unavailable", "send-conditions-changed", "send-not-confirmed",
     ]),
   };
@@ -961,19 +964,114 @@ async function stopMonitoringTab(tabId) {
   void recordDiagnostic("monitoring-changed", { tabId, reason: "stopped" });
 }
 
-async function injectTargetTab(tabId, direct = false) {
+const INJECT_TIMEOUT_MS = 10_000;
+const CRASH_RELOAD_BACKOFF_MS = [0, 60_000, 120_000, 300_000, 600_000];
+
+function noteTabAlive(tabId, now = Date.now()) {
+  lastSeenAt.set(tabId, now);
+  const state = states.get(tabId);
+  if (state?.tabRecovery?.attempts > 0) {
+    const { attempts, firstDetectedAt } = state.tabRecovery;
+    delete state.tabRecovery;
+    void recordDiagnostic("tab-recovered", {
+      tabId,
+      phase: state.phase,
+      attempt: attempts,
+      elapsedMs: now - (firstDetectedAt || now),
+    });
+    void persistRuntime();
+  }
+}
+
+async function probeAndInjectTab(tabId, direct = false) {
   const sending = cyclePromptsInFlight.has(tabId);
-  if (direct ? !sending : sending || !targetMatches(tabId)) return false;
+  if (direct ? !sending : sending || !targetMatches(tabId)) return { ok: false, reason: "skipped" };
+  let timer;
   try {
-    await chrome.scripting.executeScript({
+    const inject = chrome.scripting.executeScript({
       target: { tabId },
       files: ["gemini.js", "gemini-images.js", "content.js"],
     });
+    if (typeof setTimeout === "function") {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("inject-timeout")), INJECT_TIMEOUT_MS);
+      });
+      await Promise.race([inject, timeout]);
+    } else {
+      await inject;
+    }
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error?.message === "inject-timeout" ? "tab-unresponsive" : "tab-crashed",
+    };
+  } finally {
+    if (timer !== undefined && typeof clearTimeout === "function") clearTimeout(timer);
+  }
+}
+
+async function injectTargetTab(tabId, direct = false) {
+  return (await probeAndInjectTab(tabId, direct)).ok;
+}
+
+async function reloadCrashedTab(tabId, tab, state, reason) {
+  if (typeof chrome.tabs.reload !== "function") return false;
+  const now = Date.now();
+  const prev = state?.tabRecovery;
+  const attempts = prev?.attempts || 0;
+  const cooldownMs = CRASH_RELOAD_BACKOFF_MS[Math.min(attempts, CRASH_RELOAD_BACKOFF_MS.length - 1)];
+  if (prev?.lastReloadAt && now - prev.lastReloadAt < cooldownMs) return false;
+
+  const lastSeen = lastSeenAt.get(tabId) || 0;
+  const elapsedMs = lastSeen ? now - lastSeen : undefined;
+  const nextAttempt = attempts + 1;
+  if (state) {
+    state.tabRecovery = {
+      firstDetectedAt: prev?.firstDetectedAt || now,
+      attempts: nextAttempt,
+      lastReloadAt: now,
+    };
+    if (isGeminiUrl(tab.url)) {
+      state.geminiProgress = {
+        ...(state.geminiProgress || {}),
+        awaitingReload: true,
+        settleUntil: now + 15000,
+      };
+    }
+    await persistRuntime();
+  }
+  try {
+    await chrome.tabs.reload(tabId);
+    void recordDiagnostic("tab-crash-reload", {
+      tabId, phase: state?.phase, reason, attempt: nextAttempt, elapsedMs, success: true,
+    });
     return true;
   } catch {
-    // Declarative injection will attach when a matching ChatGPT page loads.
+    void recordDiagnostic("tab-crash-reload", {
+      tabId, phase: state?.phase, reason: "reload-failed", attempt: nextAttempt, elapsedMs, success: false,
+    });
     return false;
   }
+}
+
+async function recoverUnresponsiveTab(tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return false;
+  }
+  if (!isChatUrl(tab?.url) || tab.status === "loading") return false;
+  const state = states.get(tabId);
+  if (tab.discarded === true) {
+    if (state?.paused) return false;
+    return reloadCrashedTab(tabId, tab, state, "tab-discarded");
+  }
+  const probe = await probeAndInjectTab(tabId);
+  if (probe.ok || probe.reason === "skipped") return probe.ok;
+  if (state?.paused) return false;
+  return reloadCrashedTab(tabId, tab, state, probe.reason);
 }
 
 async function injectAllTargetTabs() {
@@ -1632,7 +1730,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const target = targetMatches(tabId);
       const now = Date.now();
       if (target) {
-        lastSeenAt.set(tabId, now);
+        noteTabAlive(tabId, now);
         if (now - (lastDiagnosticHeartbeatAt.get(tabId) || 0) >= 5 * 60 * 1000) {
           lastDiagnosticHeartbeatAt.set(tabId, now);
           const current = states.get(tabId);
@@ -1966,7 +2064,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
-    lastSeenAt.set(tabId, Date.now());
+    noteTabAlive(tabId, Date.now());
 
     const url = message.url || sender.tab?.url || "";
     if (!isConversationUrl(url)) {
@@ -2438,14 +2536,14 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     const sleeping = states.get(tabId);
     if (sleeping?.wakeAt && !sleeping.paused && Date.now() >= sleeping.wakeAt) {
       try { await chrome.tabs.sendMessage(tabId, { type: "wakeMonitor" }, { frameId: 0 }); }
-      catch { await injectTargetTab(tabId); }
+      catch { await recoverUnresponsiveTab(tabId); }
       continue;
     }
     const lastSeen = lastSeenAt.get(tabId) || 0;
     if (Date.now() - lastSeen < 30000) continue;
     const state = states.get(tabId);
     if (SENDING_PHASES.has(state?.phase) && !transientActionTimedOut(state)) continue;
-    await injectTargetTab(tabId);
+    await recoverUnresponsiveTab(tabId);
   }
 });
 
